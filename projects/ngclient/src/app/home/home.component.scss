@@ -4,10 +4,14 @@
   display: block;
 }
 
-h2 {
+.content-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+
+  h2 {
+    margin: 0;
+  }
 }
 
 section {
@@ -46,13 +50,30 @@ sh-card {
   flex-direction: column;
   gap: p2r(16);
 
-  h2 {
+  .content-header {
     padding: p2r(0 32);
 
     @include breakpoint(-milli) {
       display: flex;
       flex-direction: column;
       align-items: flex-start;
+      gap: p2r(8);
+    }
+  }
+
+  .queue-completion-action {
+    display: flex;
+    align-items: center;
+    gap: p2r(16);
+    padding: p2r(0 32);
+
+    sh-alert {
+      flex: 1 1 auto;
+    }
+
+    @include breakpoint(-milli) {
+      flex-direction: column;
+      align-items: stretch;
       gap: p2r(8);
     }
   }
@@ -158,6 +179,12 @@ sh-menu {
   }
 }
 
+.versions-link {
+  display: inline-flex;
+  width: fit-content;
+  text-decoration: none;
+}
+
 // ShipTooltip globally sets `.tooltip { display: flex }`, keep the values inline.
 // It also draws an invisible ::after hit-area over the host, which blocks text selection.
 .time-value.tooltip {
@@ -170,6 +197,59 @@ sh-menu {
 
 tr.running td {
   background: var(--primary-2);
+}
+
+.job-details .job-details-actions {
+  // Keep the sticky column wide enough for its controls when ShipTable clips cells.
+  min-inline-size: max-content;
+  position: sticky;
+  inset-inline-end: 0;
+  z-index: 1;
+  border-inline-start: 1px solid var(--base-4);
+  background: var(--base-1);
+}
+
+.job-details th.job-details-actions {
+  z-index: 2;
+  background: var(--base-2);
+}
+
+.job-details tr.running .job-details-actions {
+  background: var(--primary-2);
+}
+
+@include breakpoint(-milli) {
+  section {
+    gap: p2r(24);
+    padding-block: p2r(16);
+  }
+
+  header,
+  .content .content-header,
+  .backups {
+    padding-inline: p2r(16);
+  }
+
+  header {
+    gap: p2r(8);
+
+    sh-card {
+      gap: p2r(8);
+      padding: p2r(12);
+
+      img {
+        width: p2r(32);
+      }
+
+      .text {
+        min-width: 0;
+      }
+    }
+  }
+
+  .backup {
+    padding: p2r(16);
+  }
 }
 
 // A disabled backup is skipped by the scheduler; dim its details but keep the tags and actions readable

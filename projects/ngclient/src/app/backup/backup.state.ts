@@ -23,6 +23,7 @@ import {
   BackupDto,
   DuplicatiServer,
   ICommandLineArgument,
+  OperationType,
   ScheduleDto,
   SettingDto,
   SettingInputDto,
@@ -34,20 +35,20 @@ import { ConnectionStringsState } from '../core/states/connection-strings.state'
 import { SysinfoState } from '../core/states/sysinfo.state';
 import { ServerSettingsService } from '../settings/server-settings.service';
 import { FormView, getConfigurationByUrl } from './destination/destination.config-utilities';
-import { createGeneralForm, NONE_OPTION } from './models/general-form';
-import { BackupOptionsFormValue } from './models/backup-options';
 import {
   BackupTargetUrl,
-  mapBackupToGeneralForm,
-  mapBackupToSourceDataForm,
-  mapBackupToOptionsForm,
-  mapBackupFormToSettings,
   mapBackupFormToDto,
+  mapBackupFormToSettings,
+  mapBackupToGeneralForm,
+  mapBackupToOptionsForm,
+  mapBackupToSourceDataForm,
   secondaryDestinationError,
 } from './models/backup-form-mappers';
+import { BackupOptionsFormValue } from './models/backup-options';
+import { createGeneralForm, NONE_OPTION } from './models/general-form';
 import {
-  getNextRunDate,
   evaluateTimeString,
+  getNextRunDate,
   SCHEDULE_DEFAULT_OPTIONS,
   SCHEDULE_FIELD_DEFAULTS,
   scheduleOptionToSchedule,
@@ -91,10 +92,15 @@ export class BackupState {
   #connectionStringsState = inject(ConnectionStringsState);
 
   generalForm = createGeneralForm();
+  operationTypeField = form(signal<OperationType>('Backup'));
+  operationType = this.operationTypeField().value;
   sourceDataForm = createSourceDataForm();
-  readonly scheduleModel = signal(SCHEDULE_FIELD_DEFAULTS());
-  readonly scheduleForm = form(this.scheduleModel);
+  sourcePathField = form(signal<string | null>(''));
+  sourcePath = this.sourcePathField().value;
+  readonly scheduleForm = form(signal(SCHEDULE_FIELD_DEFAULTS()));
   scheduleType = signal<string>('daily');
+  runAfterBackupId = signal<string | null>(null);
+  runAfterAlways = signal(false);
   settings = signal<SettingInputDto[]>([]);
   readonly optionsModel = signal<BackupOptionsFormValue>({
     backupRetention: 'all',
@@ -115,17 +121,21 @@ export class BackupState {
 
   targetUrlTestSignal = signal<TestState>(null);
   backupMetadata = signal<Record<string, string> | null>(null);
+  reusedDatabase = signal<{ url: string; path: string } | null>(null);
 
   isDraft = signal(false);
   backupId = signal<string | null>(null);
+  descriptionField = form(signal<string | null>(''));
   backupName = computed(() => this.generalFormSignal()?.name ?? '');
   #saveOperation = new AsyncOperation<unknown>();
   #saveContext: BackupSaveContext | null = null;
+  #encryptionConfirmation: { id: string | null; url: string } | null = null;
   saveState = this.#saveOperation.state;
   isSubmitting = this.#saveOperation.pending;
 
   constructor() {
     inject(DestroyRef).onDestroy(() => {
+      this.#encryptionConfirmation = null;
       this.#saveContext = null;
       this.#saveOperation.destroy();
     });
@@ -145,7 +155,7 @@ export class BackupState {
   isNew = computed(() => this.backupId() === 'new');
   shouldAutoSave = computed(() => !this.isDraft() && !this.isNew());
   osType = computed(() => this.#sysinfo.systemInfo()?.OSType);
-  isSyncMode = computed(() => this.generalForm.controls.operationType.value === 'Sync');
+  isSyncMode = computed(() => this.operationType() === 'Sync');
 
   isConnectionStringSaved = computed(() => {
     const targetUrl = this.targetUrlModel();
@@ -155,10 +165,8 @@ export class BackupState {
 
   selectedOptions = signal<FormView[]>([]);
 
-  sourceDataFormSignal = toSignal(this.sourceDataForm.valueChanges);
   generalFormSignal = toSignal(this.generalForm.valueChanges);
   encryptionFieldSignal = toSignal(this.generalForm.controls.encryption.valueChanges);
-  operationTypeFieldSignal = toSignal(this.generalForm.controls.operationType.valueChanges);
 
   advancedOptions = computed(() => {
     return this.#sysinfo.systemInfo()?.Options?.map(this.#mapCommandLineArgumentsToFormViews) ?? [];
@@ -243,11 +251,55 @@ export class BackupState {
   }
 
   cancelSubmit() {
+    this.#encryptionConfirmation = null;
     this.#saveContext = null;
     this.#saveOperation.cancel();
   }
 
   submit(withoutExit = false) {
+    if (this.isSubmitting() || this.#encryptionConfirmation) return;
+    if (this.#needsEncryptionConfirmation()) {
+      const context = { id: this.backupId(), url: this.targetUrls()[0]?.url ?? '' };
+      this.#encryptionConfirmation = context;
+      this.#dialog.open(ConfirmDialogComponent, {
+        data: {
+          title: $localize`No encryption`,
+          message: $localize`This backup will be stored without encryption on remote storage. Anyone with access to the destination can read its contents.`,
+          confirmText: $localize`Continue without encryption`,
+          cancelText: $localize`Cancel`,
+        },
+        closed: (confirmed) => {
+          if (this.#encryptionConfirmation !== context) return;
+          this.#encryptionConfirmation = null;
+          if (
+            confirmed &&
+            this.backupId() === context.id &&
+            this.targetUrls()[0]?.url === context.url &&
+            this.#needsEncryptionConfirmation()
+          )
+            this.#submitConfirmed(withoutExit);
+        },
+      });
+      return;
+    }
+    this.#submitConfirmed(withoutExit);
+  }
+
+  #needsEncryptionConfirmation() {
+    if ((!this.isNew() && !this.isDraft()) || this.isSyncMode()) return false;
+    const backup = this.#mapFormsToBackup().Backup;
+    const target = backup?.TargetURL ?? '';
+    return (
+      target !== '' &&
+      !/^file:/i.test(target) &&
+      backup?.Settings?.some(
+        (setting) =>
+          (setting.Name ?? '').replace(/^--/, '') === 'no-encryption' && /^(true|1|yes)$/i.test(setting.Value ?? '')
+      )
+    );
+  }
+
+  #submitConfirmed(withoutExit: boolean) {
     if (this.targetUrls().slice(1).some(secondaryDestinationError)) {
       this.validateBeforeSubmit();
       return;
@@ -294,7 +346,10 @@ export class BackupState {
 
             return defer(() =>
               context.backupId === 'new' || !context.backupId || context.isDraft
-                ? this.#dupServer.postApiV1Backups({ body: backup })
+                ? this.#dupServer.postApiV1Backups({
+                    body: backup,
+                    ...(backup.Backup.DBPath ? { query: { existingdb: true } } : {}),
+                  })
                 : this.#dupServer.putApiV1BackupById({ path: { id: context.backupId }, body: backup })
             );
           }),
@@ -314,11 +369,12 @@ export class BackupState {
   validateBeforeSubmit() {
     this.generalForm.markAllAsTouched();
     this.sourceDataForm.markAllAsTouched();
+    this.descriptionField().markAsTouched();
 
     const backup = this.#mapFormsToBackup();
 
     const isNameValid = (backup.Backup.Name ?? '').trim() !== '';
-    const isSyncMode = this.generalForm.controls.operationType.value === 'Sync';
+    const isSyncMode = this.operationType() === 'Sync';
     const isUsingEncryption =
       !isSyncMode &&
       this.generalForm.controls.encryption.value !== '' &&
@@ -412,7 +468,9 @@ export class BackupState {
   }
 
   mapSourceDataToForm(backup: BackupDto) {
-    this.sourceDataForm.patchValue(mapBackupToSourceDataForm(backup));
+    const { path, ...sourceData } = mapBackupToSourceDataForm(backup);
+    this.sourceDataForm.patchValue(sourceData);
+    this.sourcePath.set(path);
   }
 
   mapDestinationToForm(backup: BackupDto) {
@@ -434,7 +492,12 @@ export class BackupState {
   }
 
   mapGeneralToForm(backup: BackupDto) {
-    this.generalForm.patchValue(mapBackupToGeneralForm(backup));
+    const { operationType, ...general } = mapBackupToGeneralForm(backup);
+    this.generalForm.patchValue(general);
+    this.operationType.set(operationType ?? 'Backup');
+    this.runAfterBackupId.set(backup.RunAfterBackupID ?? null);
+    this.runAfterAlways.set(backup.RunAfterCondition === 'Always');
+    this.descriptionField().value.set(backup.Description ?? '');
   }
 
   mapScheduleToForm(schedule: ScheduleDto | null) {
@@ -466,7 +529,7 @@ export class BackupState {
     // The date is only the first run and depends on when the form was filled, so leave it out of the match
     const withoutDate = (x: { nextTime: object }) =>
       JSON.stringify({ ...x, nextTime: { ...x.nextTime, date: undefined } });
-    const test = this.scheduleModel();
+    const test = this.scheduleForm().value();
     const matchPredefined = SCHEDULE_DEFAULT_OPTIONS.find((x) => withoutDate(x.data) === withoutDate(test));
 
     if (matchPredefined) {
@@ -503,25 +566,34 @@ export class BackupState {
   }
 
   getScheduleFormValue() {
-    const schedule = this.scheduleModel();
+    const schedule = this.scheduleForm().value();
     const parsedSchedule = scheduleOptionToSchedule(schedule);
 
     return parsedSchedule;
   }
 
   #mapFormsToBackup() {
-    return mapBackupFormToDto({
+    const backup = mapBackupFormToDto({
       general: this.generalForm.value,
-      sourceData: this.sourceDataForm.value,
+      sourceData: { ...this.sourceDataForm.value, path: this.sourcePath() },
       schedule: this.getScheduleFormValue(),
+      runAfter: this.#sysinfo.hasBackupRunAfter()
+        ? { backupId: this.runAfterBackupId(), always: this.runAfterAlways() }
+        : null,
       targetUrls: this.targetUrls(),
       settings: this.mapFormsToSettings(),
     });
+    backup.Backup!.OperationType = this.operationType();
+    const reused = this.reusedDatabase();
+    if (this.isNew() && !this.isSyncMode() && reused && reused.url === this.targetUrls()[0]?.url)
+      backup.Backup!.DBPath = reused.path;
+    backup.Backup!.Description = this.descriptionField().value();
+    return backup;
   }
 
   mapFormsToSettings(settingsIgnoreList: string[] = []) {
     return mapBackupFormToSettings(
-      this.generalForm.value,
+      { ...this.generalForm.value, operationType: this.operationType() },
       this.optionsModel(),
       this.settings(),
       this.isSyncMode(),
@@ -654,9 +726,14 @@ export class BackupState {
   }
 
   #resetAllForms() {
-    this.generalForm.reset({ operationType: 'Backup' });
+    this.reusedDatabase.set(null);
+    this.generalForm.reset();
+    this.operationTypeField().reset('Backup');
     this.sourceDataForm.reset();
+    this.sourcePathField().reset(null);
     this.scheduleForm().reset(SCHEDULE_FIELD_DEFAULTS());
+    this.runAfterBackupId.set(null);
+    this.runAfterAlways.set(false);
     // this.optionsForm.remoteVolumeSize.set('50MB');
     this.optionsForm.backupRetention().value.set('all');
     this.optionsForm.syncSnapshotFolders().value.set(false);
@@ -664,5 +741,6 @@ export class BackupState {
     this.optionsForm.syncSnapshotDisableHardlinks().value.set(false);
     this.settings.set([]);
     this.targetUrls.set([]);
+    this.descriptionField().reset(null);
   }
 }

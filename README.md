@@ -3,13 +3,12 @@
 ### Prerequisites
 
 - Node.js 26 LTS (used by CI and publishing) - https://nodejs.org/en/download
-- Bun 1.4.4 (see `packageManager` in `package.json`) - https://bun.sh/docs/installation
+- Bun 1.4.5 (see `packageManager` in `package.json`) - https://bun.sh/docs/installation
 
 ### Dependencies
 
 - ShipUI - https://shipui.com/ - ([Docs](https://docs.shipui.com/), [GitHub](https://github.com/shipuicom/core))
 - Angular 22 - https://angular.dev
-- Dayjs - https://day.js.org/en/
 - Phosphor Icons - https://phosphoricons.com/
 
 ### Run the project
@@ -36,6 +35,8 @@ Duplicati backend when using this configuration.
 Run the unit suite once, as in CI:
 
 ```sh
+bun run check:locales
+bun run test:locales
 bun run test:build
 bun run test:ci
 ```
@@ -66,7 +67,7 @@ to Duplicati. `/api` and `/notifications` requests return 404. Use the Angular
 development server with its existing proxy configuration when working with a
 local Duplicati backend.
 
-The server binds to loopback by default. The underlying CLI's `HOST` and `PORT`
+The server binds to loopback by default. The preview server's `HOST` and `PORT`
 environment variables override the configured host and port; leave `HOST` unset
 to keep the preview local.
 
@@ -90,19 +91,45 @@ the browser job does not rebuild the application. On failure, its artifacts
 include the HTML report, traces, and screenshots. Node.js runs the Playwright
 CLI; Bun remains the package manager and script launcher.
 
+### Optional real-server browser tests
+
+The `live` mode uses the same Playwright configuration but starts its own local
+Duplicati server, with a fresh data folder, random password and loopback ports.
+It does not accept an existing server URL. The production UI and all API/WebSocket
+traffic are real; the default browser tests continue to use controlled responses.
+
+After building the production UI and installing Chromium as above, run:
+
+```sh
+PLAYWRIGHT_MODE=live DUPLICATI_SERVER_PATH=/absolute/path/to/duplicati-server bun run test:e2e
+```
+
+In PowerShell, set `$env:PLAYWRIGHT_MODE = 'live'` and
+`$env:DUPLICATI_SERVER_PATH = 'C:/path/to/Duplicati.Server.exe'`, then run
+`bun run test:e2e`. Use an extracted server executable with its runtime and support
+files; a DLL alone is not supported. Clear the environment variables afterward to
+return to the default suite.
+
+To run the core live scenarios on GitHub, open the **Production Build** workflow,
+select **Run workflow**, and enable **Run the real-server backup and restore
+smoke suite**. The job verifies a pinned Duplicati release before running the
+backup, restore, and job deletion specs against the production build.
+
+Find logs and failure traces under `test-results`.
+
 ### Testing the client on windows
 
 - Open windows on parallels then run backend on port 8200
   - `cd [BACKEND_PATH]\Executables\Duplicati.Server`
   - `dotnet run -- --webservice-password=helloworld --webservice-interface=any` (insert your test password)
-- `npm run start:windows`
+- `bun run start:windows`
 - Debug on your mac in `localhost:4200`
 
 ### Locale definitions
 
 Edit `scripts/locale-catalog.ts` when changing supported locale identifiers,
 selector labels, aliases, or locale data. It is the build-time source for the
-runtime tables, Angular locale imports, Day.js registrations, and the locale
+runtime tables, Angular locale imports and the locale
 sections of `angular.json`. Existing aliases and regional fallbacks are explicit
 in the catalog; language selection and provider lookup remain unchanged.
 
@@ -115,7 +142,7 @@ bun run test:locales
 ```
 
 Commit the catalog and generated files together. `check:locales` verifies that
-JSON/XLF translations and imported Angular/Day.js locale modules exist and that
+JSON/XLF translations and imported Angular locale modules exist and that
 the generated files are current. CI runs this check before building. The catalog
 is used only during generation, so the application loads static tables and does
 not need to generate configuration at startup.

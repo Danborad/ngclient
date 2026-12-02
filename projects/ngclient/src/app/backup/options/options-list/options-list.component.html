@@ -1,6 +1,6 @@
-<sh-toggle-card [disableToggle]="true" [isActive]="true">
-  <ng-container title>
-    <ng-container i18n>Advanced options</ng-container>
+<section class="options-card">
+  <header class="options-header">
+    <h3 i18n>Advanced options</h3>
 
     <div class="actions">
       @if (showTextArea()) {
@@ -35,46 +35,58 @@
           </ng-container>
         </sh-menu>
 
-        @if (hasFreeTextSettings()) {
+        @if (hasFreeTextSettings() || showEmailReports()) {
           <sh-menu>
-            <button shButton type="button" class="small">
+            <button shButton type="button" class="small" aria-label="More advanced option actions" i18n-aria-label>
               <sh-icon>dots-three-vertical</sh-icon>
             </button>
 
             <ng-container menu>
-              <button shButton type="button" class="outlined small" (click)="addFreeTextSetting()" i18n>
-                <sh-icon>pen</sh-icon>
-                New custom option
-              </button>
+              @if (hasFreeTextSettings()) {
+                <button shButton type="button" class="outlined small" (click)="addFreeTextSetting()" i18n>
+                  <sh-icon>pen</sh-icon>
+                  New custom option
+                </button>
 
-              <button shButton type="button" class="small" (click)="showTextArea.set(true)">
-                <sh-icon>link</sh-icon>
-                Edit contents as text
-              </button>
+                <button shButton type="button" class="small" (click)="showTextArea.set(true)">
+                  <sh-icon>link</sh-icon>
+                  Edit contents as text
+                </button>
 
-              <button
-                shButton
-                type="button"
-                class="outlined small"
-                (click)="showOptionNames.set(!showOptionNames())"
-                i18n>
-                <sh-icon>wrench</sh-icon>
-                Toggle option names
-              </button>
+                <button
+                  shButton
+                  type="button"
+                  class="outlined small"
+                  (click)="showOptionNames.set(!showOptionNames())"
+                  i18n>
+                  <sh-icon>wrench</sh-icon>
+                  Toggle option names
+                </button>
+              }
+
+              @if (showEmailReports()) {
+                <button shButton type="button" class="small" (click)="openEmailReportsDialog()">
+                  <sh-icon>envelope</sh-icon>
+                  @if (hasEmailReports()) {
+                    <ng-container i18n>Edit email reports</ng-container>
+                  } @else {
+                    <ng-container i18n>Configure email reports</ng-container>
+                  }
+                </button>
+              }
             </ng-container>
           </sh-menu>
         }
       }
     </div>
-  </ng-container>
+  </header>
 
   @if (showTextArea()) {
     <textarea
       class="raw-text-area"
       wrap="off"
-      [ngModel]="settingsAsText()"
-      (ngModelChange)="updateSettingsFromText($event)"
-      [ngModelOptions]="{ updateOn: 'blur' }"
+      [formField]="settingsTextForm"
+      (blur)="saveSettingsText()"
       placeholder="Paste advanced options here, one per line."></textarea>
   } @else {
     @if (selectedSettings().length === 0) {
@@ -122,7 +134,7 @@
 
             <div>
               <sh-form-field>
-                <input type="text" [ngModel]="item.Name" (ngModelChange)="updateFreeTextSettingName(item, $event)" />
+                <input type="text" appNullableText [formField]="settingNamesForm[item.Index]!" />
 
                 <sh-icon prefix>rectangle-dashed</sh-icon>
               </sh-form-field>
@@ -280,8 +292,8 @@
             <input
               type="number"
               [id]="formId"
-              [ngModel]="item.Value"
-              (ngModelChange)="updateSettingValue(item, $event)" />
+              [appOptionValue]="item.FormView"
+              [formField]="settingsForm[item.Index]!" />
             <sh-icon prefix>numpad</sh-icon>
           </sh-form-field>
         } @else if (item.FormView.type === 'Boolean') {
@@ -352,7 +364,7 @@
       </div>
     }
   }
-</sh-toggle-card>
+</section>
 
 <ng-template #validateTemplate let-item>
   @if (item.Value !== undefined) {

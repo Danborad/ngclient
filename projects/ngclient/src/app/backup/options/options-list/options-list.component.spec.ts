@@ -76,6 +76,37 @@ describe('OptionsListComponent option editing', () => {
     expect(component.options().find((x) => x.Name === 'hidden')?.Value).toBe('keep');
   });
 
+  it('edits a custom name and integer value without changing the other settings', async () => {
+    const component = setup(
+      [
+        { Name: 'custom-name', Value: 'keep=value' },
+        { Name: 'retries', Value: '3' },
+        { Name: 'hidden', Value: null },
+      ],
+      true,
+      definitions
+    );
+    const root = fixture.nativeElement as HTMLElement;
+    const name = root.querySelector<HTMLInputElement>('input[appNullableText]')!;
+    const integer = root.querySelector<HTMLInputElement>('input[type="number"]')!;
+    expect(name.value).toBe('custom-name');
+    expect(integer.value).toBe('3');
+    for (const [input, value] of [
+      [name, 'custom-renamed'],
+      [integer, '08'],
+    ] as const) {
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(component.options()).toEqual([
+      { Name: 'custom-renamed', Value: 'keep=value' },
+      { Name: 'retries', Value: '8' },
+      { Name: 'hidden', Value: null },
+    ]);
+  });
+
   it('adds typed defaults and makes removed options available again', () => {
     const component = setup([]);
     component.addSetting(definitions[0]);
@@ -94,6 +125,26 @@ describe('OptionsListComponent option editing', () => {
     expect(component.settingsAsText()).toBe('custom-name=custom=value');
     component.updateSettingsFromText('custom-name=changed=value');
     expect(component.options()).toEqual([expect.objectContaining({ Name: 'custom-name', Value: 'changed=value' })]);
+  });
+
+  it('applies edits in the advanced options textarea on blur', async () => {
+    const component = setup([{ Name: 'retries', Value: '3' }], true, definitions);
+    component.showTextArea.set(true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const textarea = fixture.nativeElement.querySelector('textarea.raw-text-area') as HTMLTextAreaElement;
+    expect(textarea.value).toBe('retries=3');
+    textarea.value = 'retries=8\ncustom-name=custom=value';
+    textarea.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(component.options()).toEqual([{ Name: 'retries', Value: '3' }]);
+
+    textarea.dispatchEvent(new Event('blur'));
+    await fixture.whenStable();
+    expect(component.options()).toEqual([
+      expect.objectContaining({ Name: 'retries', Value: '8' }),
+      expect.objectContaining({ Name: 'custom-name', Value: 'custom=value' }),
+    ]);
   });
 
   it.each([

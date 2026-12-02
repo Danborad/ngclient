@@ -9,16 +9,19 @@
   </div>
 } @else {
   <div class="version-picker">
-    <sh-select [options]="versions()" [isClearable]="false" value="Version">
+    <sh-select
+      [options]="versions()"
+      [isClearable]="false"
+      value="Version"
+      (selectedOptionsChange)="onVersionChange($event)">
       <label for="version" i18n>Version</label>
       <input
         type="text"
         id="version"
         i18n-placeholder
         placeholder="Select a version..."
-        [ngModel]="selectedVersion()"
-        (ngModelChange)="onVersionChange($event)"
-        [ngModelOptions]="{ standalone: true }" />
+        appNullableText
+        [formField]="versionField" />
 
       <ng-template let-option>
         <div class="custom-option">
@@ -47,8 +50,7 @@
           <input
             type="text"
             id="search"
-            [(ngModel)]="searchQuery"
-            [ngModelOptions]="{ standalone: true }"
+            [formField]="inputForm.searchQuery"
             (keydown.enter)="$event.preventDefault(); performSearch()"
             i18n-placeholder
             placeholder="Enter search term..." />
@@ -93,18 +95,24 @@
       [searchMode]="isSearchMode()"
       [searchResults]="searchResults()">
       <label for="path" i18n>Path</label>
-      <input type="text" id="path" [(ngModel)]="selectedPaths" [ngModelOptions]="{ standalone: true }" />
+      <input type="text" id="path" [formField]="selectedPathsForm" />
     </app-file-tree>
   }
 }
 
 <div class="form-actions">
-  <button shButton type="button" [routerLink]="['/']" i18n>
+  <a shButton [routerLink]="['/']" i18n>
     <sh-icon>arrow-left</sh-icon>
     Exit
-  </button>
+  </a>
 
-  <button shButton class="raised primary" type="button" (click)="next()" [disabled]="selectedPathsArray().length === 0" i18n>
+  <button
+    shButton
+    class="raised primary"
+    type="button"
+    (click)="next()"
+    [disabled]="selectedPathsArray().length === 0"
+    i18n>
     <sh-icon>arrow-right</sh-icon>
     Continue
   </button>

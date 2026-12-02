@@ -1,7 +1,9 @@
-import { ChangeDetectionStrategy, Component, computed, effect, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, input, output, signal } from '@angular/core';
 import { ControlValueAccessor, FormsModule, NG_VALUE_ACCESSOR } from '@angular/forms';
+import { disabled, form, FormField } from '@angular/forms/signals';
 import { ShipFormField } from '@ship-ui/core/ship-form-field';
 import { ShipSelect } from '@ship-ui/core/ship-select';
+import { NullableTextControl } from '../../../backup/general/nullable-text-control';
 import { splitSize } from '../../functions/parse-size';
 
 const PER_SECOND_FIELDS = ['throttle-upload', 'throttle-download'];
@@ -35,7 +37,7 @@ export const SIZE_OPTIONS = [
 
 @Component({
   selector: 'app-size',
-  imports: [ShipSelect, ShipFormField, FormsModule],
+  imports: [ShipSelect, ShipFormField, FormsModule, FormField, NullableTextControl],
   templateUrl: './size.component.html',
   styleUrl: './size.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -50,11 +52,14 @@ export const SIZE_OPTIONS = [
 export class SizeComponent implements ControlValueAccessor {
   customId = input<string>();
   inputType = input<string | null>();
+  sizeChange = output<string>();
 
-  timespan = signal(0);
-  unit = signal('MB');
+  timespan = signal<number | null>(0);
+  unit = signal<string | null>('MB');
+  unitField = form(this.unit);
   sizeOptions = signal(SIZE_OPTIONS);
   readonly = signal(false);
+  amountField = form(this.timespan, (field) => disabled(field, () => this.readonly()));
   hasPerSecond = computed(() => {
     const inputType = this.inputType();
     return inputType && PER_SECOND_FIELDS.includes(inputType);
@@ -72,6 +77,7 @@ export class SizeComponent implements ControlValueAccessor {
     if (this.#writingValue || value === this.#lastValue) return;
     this.#lastValue = value;
     this.onChange(value);
+    this.sizeChange.emit(value);
   });
 
   writeValue(value: string): void {

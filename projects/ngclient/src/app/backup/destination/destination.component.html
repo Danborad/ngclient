@@ -1,7 +1,7 @@
 @let currentTargets = targetUrls();
 @let hasDestination = currentTargets.length > 0;
 
-<form #formRef autocomplete="off" (submit)="next()">
+<form #formRef autocomplete="off" (submit)="$event.preventDefault(); next()">
   <div style="position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden">
     <input type="text" name="fake_email" tabindex="-1" />
     <input type="password" name="fake_password" tabindex="-1" />
@@ -52,8 +52,13 @@
 
             @if (!dest.connectionStringId) {
               <div class="options-row" style="margin: 0 1rem 1rem 1rem">
-                <sh-toggle [color]="'primary'" [variant]="'raised'" [(checked)]="dest.save">
-                  <span label i18n>Save as connection string</span>
+                <sh-toggle [color]="'primary'" [variant]="'raised'">
+                  <label [for]="'save-connection-' + dest.uiKey" i18n>Save as connection string</label>
+                  <input
+                    type="checkbox"
+                    [id]="'save-connection-' + dest.uiKey"
+                    [formField]="targetForms[$index]!.save"
+                    (keydown.space)="$event.stopPropagation()" />
                 </sh-toggle>
               </div>
             }
@@ -64,20 +69,21 @@
                   <label [for]="'sync-mode-' + dest.uiKey" i18n>Synchronization mode</label>
                   <input
                     type="text"
+                    #modeInput
+                    appNullableText
                     [id]="'sync-mode-' + dest.uiKey"
-                    [ngModel]="synchronizationMode(dest)"
-                    (ngModelChange)="updateSynchronizationMode($index, $event)"
-                    [ngModelOptions]="{ standalone: true }" />
+                    [formField]="synchronizationForm[$index]!.mode"
+                    (input)="updateSynchronizationMode($index, modeInput.value)" />
                 </sh-select>
                 @if (synchronizationMode(dest) === 'interval') {
                   <sh-form-field>
                     <label [for]="'sync-interval-' + dest.uiKey" i18n>Synchronization interval</label>
                     <input
                       type="text"
+                      #intervalInput
                       [id]="'sync-interval-' + dest.uiKey"
-                      [ngModel]="dest.interval"
-                      (ngModelChange)="updateSynchronizationInterval($index, $event)"
-                      [ngModelOptions]="{ standalone: true }"
+                      [formField]="synchronizationForm[$index]!.interval"
+                      (input)="updateSynchronizationInterval($index, intervalInput.value)"
                       placeholder="7D"
                       [attr.aria-invalid]="synchronizationError(dest) === 'interval'" />
                   </sh-form-field>
@@ -90,13 +96,11 @@
                     <label [for]="'sync-count-' + dest.uiKey" i18n>Backup count</label>
                     <input
                       type="number"
-                      min="1"
-                      max="2147483647"
                       step="1"
+                      #countInput
                       [id]="'sync-count-' + dest.uiKey"
-                      [ngModel]="synchronizationCount(dest)"
-                      (ngModelChange)="updateSynchronizationCount($index, $event)"
-                      [ngModelOptions]="{ standalone: true }"
+                      [formField]="synchronizationForm[$index]!.count"
+                      (input)="updateSynchronizationCount($index, countInput.value ? countInput.valueAsNumber : null)"
                       [attr.aria-invalid]="synchronizationError(dest) === 'count'" />
                   </sh-form-field>
                   @if (synchronizationError(dest) === 'count') {
@@ -134,87 +138,48 @@
   </header>
 
   @if ((!hasDestination || showCustomList() || isAddingNew()) && currentEditingIndex() === null) {
-    @if (!showCustomList() && !hasDestination && !isAddingNew()) {
-      @if (isLoadingDestinations()) {
-        <div class="loading-list">
-          <sh-progress-bar class="indeterminate primary"></sh-progress-bar>
-          <div class="text">
-            <h3 i18n>Loading destinations...</h3>
-          </div>
-        </div>
-      } @else {
-        <sh-card appKeyboardAction class="type-a actionable add-new" (click)="toggleCustomList()">
-          <sh-icon>plus-circle</sh-icon>
-          <div class="text">
-            <h3 i18n>Configure a new destination</h3>
-            <p i18n>Configure a one-off or new storage location.</p>
-          </div>
-        </sh-card>
-
-        @if (destinations().length > 0) {
-          <sh-divider i18n>Or select a saved destination</sh-divider>
-        }
-
-        @for (option of destinations(); track $index) {
-          <app-destination-list-item
-            appKeyboardAction
-            class="actionable"
-            variant="type-a"
-            [targetUrl]="option.BaseUrl"
-            (click)="selectSavedDestination(option)">
-            <h3 displayName>{{ option.Name || option.BaseUrl }}</h3>
-            @if (option.Description) {
-              <p description>{{ option.Description }}</p>
-            } @else {
-              <p description>{{ getSimplePath(option.BaseUrl) }}</p>
-            }
-          </app-destination-list-item>
-        }
-      }
-    } @else if (isAddingNew() && !showCustomList()) {
-      <div class="custom-list-header">
-        <button shButton iconOnly class="ghost" (click)="closeCustomList()" type="button">
-          <sh-icon>arrow-left</sh-icon>
-          Back
-        </button>
-      </div>
-
-      <sh-card appKeyboardAction class="type-a actionable add-new" (click)="toggleCustomList()">
-        <sh-icon>plus-circle</sh-icon>
+    @if (isLoadingDestinations()) {
+      <div class="loading-list">
+        <sh-progress-bar class="indeterminate primary"></sh-progress-bar>
         <div class="text">
-          <h3 i18n>Configure a new destination</h3>
-          <p i18n>Configure a one-off or new storage location.</p>
+          <h3 i18n>Loading destinations...</h3>
         </div>
-      </sh-card>
+      </div>
+    } @else {
+      @if (hasDestination) {
+        <div class="custom-list-header">
+          <button shButton class="ghost" (click)="closeCustomList()" type="button" i18n>
+            <sh-icon>arrow-left</sh-icon>
+            Back
+          </button>
+        </div>
+      }
 
       @if (destinations().length > 0) {
-        <sh-divider i18n>Or select a saved destination</sh-divider>
+        <app-destination-source-toggle [(value)]="destinationSource" />
       }
 
-      @for (option of destinations(); track $index) {
-        <app-destination-list-item
-          class="actionable"
-          variant="type-a"
-          [targetUrl]="option.BaseUrl"
-          (click)="selectSavedDestination(option)">
-          <h3 displayName>{{ option.Name || option.BaseUrl }}</h3>
-          @if (option.Description) {
-            <p description>{{ option.Description }}</p>
-          } @else {
-            <p description>{{ getSimplePath(option.BaseUrl) }}</p>
+      @if (showSavedDestinations()) {
+        <section class="saved-destinations" aria-label="Saved destinations" i18n-aria-label>
+          @for (option of destinations(); track option.ID) {
+            <app-destination-list-item
+              appKeyboardAction
+              class="actionable"
+              variant="type-a"
+              [targetUrl]="option.BaseUrl"
+              (click)="selectSavedDestination(option)">
+              <h3 displayName>{{ option.Name || option.BaseUrl }}</h3>
+              @if (option.Description) {
+                <p description>{{ option.Description }}</p>
+              } @else {
+                <p description>{{ getSimplePath(option.BaseUrl) }}</p>
+              }
+            </app-destination-list-item>
           }
-        </app-destination-list-item>
+        </section>
+      } @else {
+        <app-destination-list (setDestination)="setDestination($event)"></app-destination-list>
       }
-    } @else {
-      @if (destinations().length > 0 || currentTargets.length > 0) {
-        <div class="custom-list-header">
-          <button shButton iconOnly class="ghost" (click)="closeCustomList()" type="button">
-            <sh-icon>arrow-left</sh-icon>
-          </button>
-          <h3 i18n>Select storage type</h3>
-        </div>
-      }
-      <app-destination-list (setDestination)="setDestination($event)"></app-destination-list>
     }
   }
 
@@ -228,6 +193,9 @@
   }
 
   <div class="form-actions">
+    @if (databaseLookupError()) {
+      <p role="status" i18n>The existing database could not be checked. Please try Continue again.</p>
+    }
     <button shButton type="button" (click)="goBack()" i18n>
       <sh-icon>arrow-left</sh-icon>
       Go back
@@ -246,6 +214,26 @@
   </div>
 </form>
 
+@if (databaseChoice(); as database) {
+  <sh-dialog [isOpen]="true" (isOpenChange)="!$event && cancelDatabaseChoice()">
+    <header header><h2 i18n>Use existing database?</h2></header>
+    <div content>
+      <p i18n>
+        A local database for this destination already exists. Reuse it to share backup history with the command line, or
+        create a new database.
+      </p>
+      <p>{{ database.path }}</p>
+    </div>
+    <footer footer>
+      <button shButton type="button" (click)="cancelDatabaseChoice()" i18n>Cancel</button>
+      <button shButton type="button" (click)="chooseDatabase(false)" i18n>Create new database</button>
+      <button shButton type="button" class="primary raised" (click)="chooseDatabase(true)" i18n>
+        Use existing database
+      </button>
+    </footer>
+  </sh-dialog>
+}
+
 @if (targetUrlDialogOpen()) {
   <sh-dialog [(isOpen)]="targetUrlDialogOpen" [options]="{ maxWidth: '700px', width: '100%' }">
     <header header>
@@ -261,7 +249,7 @@
 
     <div content>
       <sh-form-field>
-        <textarea id="targetUrl" autocomplete="off" [(ngModel)]="targetUrlCtrl"></textarea>
+        <textarea id="targetUrl" autocomplete="off" [formField]="inputForm.targetUrlCtrl" appNullableText></textarea>
       </sh-form-field>
     </div>
 

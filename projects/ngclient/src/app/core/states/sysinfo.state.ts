@@ -17,6 +17,10 @@ export class SysinfoState {
   isLoaded = signal(false);
   systemInfo = signal<SystemInfoDto | null>(null);
 
+  hasExportGlobalSettings = computed(() =>
+    (this.systemInfo()?.APIExtensions ?? []).includes('v1:backup:export-global-settings')
+  );
+
   filterGroups = signal<FilterGroups | null>(null);
   backendModules = computed(() => {
     // KEEP - for debugging to find a field by type
@@ -119,6 +123,29 @@ export class SysinfoState {
   hasBackupEnableDisable = computed(() => {
     const apiExtensions = this.systemInfo()?.APIExtensions ?? [];
     return apiExtensions.includes('v1:backup:enable-disable');
+  });
+
+  // A backup can be set to run each time another backup finishes
+  hasBackupRunAfter = computed(() => {
+    const apiExtensions = this.systemInfo()?.APIExtensions ?? [];
+    return apiExtensions.includes('v1:backup:run-after');
+  });
+
+  // The server can shut down or restart the computer when the task queue has run empty
+  hasQueueCompletionAction = computed(() => {
+    const apiExtensions = this.systemInfo()?.APIExtensions ?? [];
+    return apiExtensions.includes('v1:serverstate:queue-completion-action');
+  });
+
+  hasSkipNextRun = computed(() => {
+    const apiExtensions = this.systemInfo()?.APIExtensions ?? [];
+    return apiExtensions.includes('v1:backup:skip-next-run');
+  });
+
+  // The server can restore to a file that the browser downloads; not reported when the server turns it off
+  hasRestoreDownload = computed(() => {
+    const apiExtensions = this.systemInfo()?.APIExtensions ?? [];
+    return apiExtensions.includes('v1:backup:restore-download');
   });
 
   hasRestoreOptions = computed(() => {
@@ -240,6 +267,12 @@ export class SysinfoState {
   hasSyncRestore = computed(() => {
     const apiExtensions = this.systemInfo()?.APIExtensions ?? [];
     return apiExtensions.includes('v1:backup:sync-restore');
+  });
+
+  /** The temporary backups made for a direct restore can be listed */
+  hasTemporaryBackupList = computed(() => {
+    const apiExtensions = this.systemInfo()?.APIExtensions ?? [];
+    return apiExtensions.includes('v1:backups:temporary');
   });
 
   defaultOAuthUrl = computed(() => {

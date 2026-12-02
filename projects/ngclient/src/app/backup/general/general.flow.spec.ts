@@ -6,7 +6,7 @@ import { ShipSelect } from '@ship-ui/core/ship-select';
 import { ShipDialogService } from '@ship-ui/core/ship-dialog';
 import { of } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DuplicatiServer } from '../../core/openapi';
+import { BackupDto, DuplicatiServer } from '../../core/openapi';
 import { PasswordGeneratorService } from '../../core/services/password-generator.service';
 import { TimespanLiteralsService } from '../../core/services/timespan-literals.service';
 import { ConnectionStringsState } from '../../core/states/connection-strings.state';
@@ -49,6 +49,7 @@ describe('GeneralComponent editing contracts', () => {
           provide: SysinfoState,
           useValue: {
             hasSyncMode: signal(true),
+            hasBackupRunAfter: signal(false),
             systemInfo: signal({ EncryptionModules: [{ Key: 'aes', DisplayName: 'AES' }] }),
           },
         },
@@ -77,7 +78,8 @@ describe('GeneralComponent editing contracts', () => {
     expect(submit().disabled).toBe(true);
     await input('input[placeholder="Your backup name"]', 'Documents');
     await input('#backupDescription', 'Daily documents');
-    expect(state.generalForm.value).toMatchObject({ name: 'Documents', description: 'Daily documents' });
+    expect(state.generalForm.value.name).toBe('Documents');
+    expect(state.descriptionField().value()).toBe('Daily documents');
     expect(submit().disabled).toBe(false);
     await input('input[placeholder="Your backup name"]', '');
     expect(submit().disabled).toBe(true);
@@ -102,16 +104,19 @@ describe('GeneralComponent editing contracts', () => {
 
   it('reflects externally loaded values and resets after the view is created', async () => {
     await setup();
-    state.generalForm.patchValue({ name: 'Loaded', description: 'From server', password: 'saved' });
+    state.mapGeneralToForm({ Name: 'Loaded', Description: 'From server' } as BackupDto);
     await settle();
     expect(fixture.nativeElement.querySelector('input[placeholder="Your backup name"]').value).toBe('Loaded');
     expect(fixture.nativeElement.querySelector('#backupDescription').value).toBe('From server');
-    state.generalForm.reset({ operationType: 'Backup' });
+    state.generalForm.reset();
+    state.operationType.set('Backup');
     await settle();
     expect(fixture.nativeElement.querySelector('input[placeholder="Your backup name"]').value).toBe('');
     expect(state.generalForm.controls.name.pristine).toBe(true);
     expect(state.generalForm.controls.name.value).toBeNull();
-    expect(state.generalForm.controls.description.value).toBeNull();
+    state.descriptionField().reset(null);
+    await settle();
+    expect(fixture.nativeElement.querySelector('#backupDescription').value).toBe('');
     expect(submit().disabled).toBe(true);
   });
 
@@ -154,12 +159,12 @@ describe('GeneralComponent editing contracts', () => {
     await input('#repeatPassword', 'secret');
     (fixture.nativeElement.querySelector('button[value=Sync]') as HTMLButtonElement).click();
     await settle();
-    expect(state.generalForm.controls.operationType.value).toBe('Sync');
+    expect(state.operationType()).toBe('Sync');
     expect(fixture.nativeElement.querySelector('sh-select')).toBeNull();
     expect(state.mapFormsToSettings()).toEqual([{ Name: '--no-encryption', Value: 'True' }]);
     (fixture.nativeElement.querySelector('button[value=Backup]') as HTMLButtonElement).click();
     await settle();
-    expect(state.generalForm.controls.operationType.value).toBe('Backup');
+    expect(state.operationType()).toBe('Backup');
     expect(state.generalForm.controls.password.value).toBe('secret');
     expect(fixture.nativeElement.querySelector('#password').value).toBe('secret');
   });
@@ -168,11 +173,12 @@ describe('GeneralComponent editing contracts', () => {
     await setup('edit', true);
     state.generalForm.patchValue({ password: 'existing-secret', repeatPassword: 'existing-secret' });
     state.setTargetUrl('file:///backup');
-    state.sourceDataForm.controls.path.setValue('/documents');
+    state.sourcePath.set('/documents');
     state.mapScheduleToForm(null);
     await settle();
     expect(fixture.nativeElement.querySelector('sh-select')).toBeNull();
     await input('input[placeholder="Your backup name"]', 'Renamed');
+    await input('#backupDescription', 'Updated description');
     fixture.componentInstance.next();
     expect(update).toHaveBeenCalledOnce();
     expect(update.mock.calls[0]?.[0]).toMatchObject({
@@ -180,6 +186,7 @@ describe('GeneralComponent editing contracts', () => {
       body: {
         Backup: {
           Name: 'Renamed',
+          Description: 'Updated description',
           Settings: [
             { Name: 'encryption-module', Value: 'aes' },
             { Name: 'passphrase', Value: 'existing-secret' },

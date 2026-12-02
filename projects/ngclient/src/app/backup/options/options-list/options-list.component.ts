@@ -21,7 +21,7 @@ import { ShipIcon } from '@ship-ui/core/ship-icon';
 import { ShipMenu } from '@ship-ui/core/ship-menu';
 import { ShipSelect } from '@ship-ui/core/ship-select';
 import { ShipToggle } from '@ship-ui/core/ship-toggle';
-import { ShipToggleCard } from '@ship-ui/core/ship-toggle-card';
+import { ShipDialogService } from '@ship-ui/core/ship-dialog';
 import FileTreeComponent from '../../../core/components/file-tree/file-tree.component';
 import { SizeComponent } from '../../../core/components/size/size.component';
 import { TimespanComponent } from '../../../core/components/timespan/timespan.component';
@@ -29,7 +29,10 @@ import { SettingDto, SettingInputDto } from '../../../core/openapi';
 import { SysinfoState } from '../../../core/states/sysinfo.state';
 import { FormView, parseKeyValueTextToSettings } from '../../destination/destination.config-utilities';
 import { OPTIONS_LIST_CUSTOM_CONFIG } from './options-list.config';
+import { EmailReportsDialogComponent } from './email-reports-dialog/email-reports-dialog.component';
+import { applyEmailValues, EMAIL_OPTIONS, optionKey } from './email-reports-dialog/email-reports';
 import { isOptionTrue, optionDisplayValue, OptionValueControl, serializeOptionValue } from './option-value-control';
+import { NullableTextControl } from '../../general/nullable-text-control';
 
 type SettingItem = {
   Filter?: string | null;
@@ -46,12 +49,12 @@ type SettingItem = {
     FormsModule,
     FormField,
     OptionValueControl,
+    NullableTextControl,
     FileTreeComponent,
     SizeComponent,
     TimespanComponent,
     NgTemplateOutlet,
 
-    ShipToggleCard,
     ShipFormField,
     ShipButton,
     ShipMenu,
@@ -66,20 +69,31 @@ type SettingItem = {
 })
 export class OptionsListComponent {
   #sysInfo = inject(SysinfoState);
+  #dialog = inject(ShipDialogService);
 
   options = model.required<SettingInputDto[]>();
   // Keep form metadata out of the DTO objects, and preserve absent/null values on load.
   settingValues = linkedSignal(() => this.options().map((setting) => setting.Value ?? null));
   settingsForm = form(this.settingValues);
-  #syncEditedValues = effect(() => {
+  settingNames = linkedSignal(() => this.options().map((setting) => setting.Name ?? null));
+  settingNamesForm = form(this.settingNames);
+  #syncEditedFields = effect(() => {
     const values = this.settingValues();
+    const names = this.settingNames();
     const settings = this.options();
-    if (settings.some((setting, index) => !Object.is(setting.Value ?? null, values[index]))) {
+    const hasEdit = (setting: SettingInputDto, index: number) =>
+      !Object.is(setting.Value ?? null, values[index]) || (setting.Name ?? null) !== names[index];
+    if (settings.some(hasEdit)) {
       untracked(() =>
         this.options.set(
-          settings.map((setting, index) =>
-            Object.is(setting.Value ?? null, values[index]) ? setting : { ...setting, Value: values[index] }
-          )
+          settings.map((setting, index) => {
+            if (!hasEdit(setting, index)) return setting;
+            return {
+              ...setting,
+              ...((setting.Name ?? null) === names[index] ? {} : { Name: names[index] }),
+              ...(Object.is(setting.Value ?? null, values[index]) ? {} : { Value: values[index] }),
+            };
+          })
         )
       );
     }
@@ -87,6 +101,10 @@ export class OptionsListComponent {
   hiddenOptions = input<string[]>([]);
   hasFreeTextSettings = input(false);
   applicationOptions = input<SettingDto[] | null | undefined>();
+  /** Shows the "Configure email reports" action, for places where reports are sent */
+  showEmailReports = input(false);
+  /** The id of a saved backup, so a test email can use its stored (masked) password */
+  backupId = input<string | null | undefined>(null);
   showTextArea = signal(false);
   showOptionNames = signal(false);
 
@@ -180,9 +198,14 @@ export class OptionsListComponent {
       .join('\n');
   });
 
-  updateSettingsFromText(newValue: any) {
-    if (typeof newValue !== 'string') return;
+  settingsTextForm = form(linkedSignal(() => (this.showTextArea() ? this.settingsAsText() : '')));
 
+  saveSettingsText() {
+    const text = this.settingsTextForm().value();
+    if (text !== this.settingsAsText()) this.updateSettingsFromText(text);
+  }
+
+  updateSettingsFromText(newValue: string) {
     const newSettings = parseKeyValueTextToSettings(newValue);
     this.options.update(() => newSettings);
   }
@@ -246,19 +269,30 @@ export class OptionsListComponent {
     });
   }
 
-  updateFreeTextSettingName(option: SettingItem, newValue: string) {
-    this.options.update((settings) => {
-      const newSettings = [...settings];
-      const index = newSettings.findIndex((s) => s.Name === option.Name);
-
-      newSettings[index].Name = newValue;
-      return newSettings;
-    });
-  }
-
   removeSetting(settingToRemove: SettingItem) {
     this.options.update((settings) => {
       return settings.filter((setting) => setting.Name !== settingToRemove.Name);
+    });
+  }
+
+  hasEmailReports = computed(() =>
+    this.options().some((s) => optionKey(s.Name) === EMAIL_OPTIONS.to && `${s.Value ?? ''}`.trim() !== '')
+  );
+
+  openEmailReportsDialog() {
+    this.#dialog.open(EmailReportsDialogComponent, {
+      maxWidth: '640px',
+      width: '100%',
+      data: {
+        options: this.options(),
+        inherited: this.applicationOptions(),
+        inheritsGlobalOptions: this.applicationOptions() !== undefined,
+        backupId: this.backupId(),
+      },
+      closed: (values) => {
+        if (!values) return;
+        this.options.update((settings) => applyEmailValues(settings, values));
+      },
     });
   }
 }

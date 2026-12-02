@@ -1,6 +1,6 @@
 <app-status-bar />
 
-<section>
+<section appPreserveListFocus>
   <header>
     <sh-card appKeyboardAction role="link" class="type-a actionable" [routerLink]="['/add-backup']">
       <img src="assets/images/backup.png" alt="" width="48px" />
@@ -28,11 +28,25 @@
   </header>
 
   <div class="content">
-    <h2>
-      <ng-container i18n>My backups</ng-container>
+    <div class="content-header">
+      <h2 i18n>My backups</h2>
 
       @if (backups().length > 0) {
         <div class="actions">
+          @if (backups().length > 1) {
+            <button
+              type="button"
+              class="small"
+              shButton
+              [class.loading]="startingAllBackups()"
+              [disabled]="startingAllBackups() || startAllBackupIds().length === 0"
+              (click)="startAllBackups()"
+              i18n>
+              <sh-icon>play-circle</sh-icon>
+              Start all
+            </button>
+          }
+
           @if (showSearch()) {
             <sh-form-field class="small search">
               <input type="text" i18n-placeholder placeholder="Search backups..." [formField]="searchForm.query" />
@@ -107,13 +121,48 @@
           }
         </div>
       }
-    </h2>
+    </div>
+
+    @if (queueCompletionAction() !== 'None') {
+      <div class="queue-completion-action">
+        <sh-alert class="warn">
+          @if (queueCompletionAction() === 'Reboot') {
+            <ng-container i18n>
+              The computer will restart when the running and queued tasks have completed.
+            </ng-container>
+          } @else if (queueCompletionAction() === 'RunScript') {
+            <ng-container i18n>
+              The script from the settings will run when the running and queued tasks have completed.
+            </ng-container>
+          } @else {
+            <ng-container i18n>
+              The computer will shut down when the running and queued tasks have completed.
+            </ng-container>
+          }
+        </sh-alert>
+        <button
+          type="button"
+          class="small"
+          shButton
+          [class.loading]="cancellingQueueCompletionAction()"
+          [disabled]="cancellingQueueCompletionAction()"
+          (click)="cancelQueueCompletionAction()">
+          @if (queueCompletionAction() === 'Reboot') {
+            <ng-container i18n>Cancel restart</ng-container>
+          } @else if (queueCompletionAction() === 'RunScript') {
+            <ng-container i18n>Cancel script</ng-container>
+          } @else {
+            <ng-container i18n>Cancel shutdown</ng-container>
+          }
+        </button>
+      </div>
+    }
 
     @defer (when !backupsLoading()) {
       @if (viewMode() === 'list') {
         <div class="backups" [class.fallback]="backups().length === 0">
           @if (backups().length) {
-            @for (backup of filteredBackups(); track $index) {
+            @for (backup of filteredBackups(); track backup.Backup.ID ?? backup) {
               @if (backup.Backup.ExternalID) {
                 <div class="backup externaly-managed" [class.disabled]="isDisabled(backup)">
                   <div class="text">
@@ -132,6 +181,13 @@
                       <sh-chip class="simple accent" [shTooltip]="'Synchronization job'" i18n>
                         <sh-icon>arrows-left-right</sh-icon>
                         Sync
+                      </sh-chip>
+                    }
+                    @let lastError = backup.Backup | lastRunError;
+                    @if (lastError) {
+                      <sh-chip class="simple error" [shTooltip]="lastError.message || null" i18n>
+                        <sh-icon>warning-circle</sh-icon>
+                        Last run failed
                       </sh-chip>
                     }
                     @if (isDisabled(backup)) {
@@ -185,9 +241,9 @@
                     @if (runningBackupId() !== backup.Backup.ID) {
                       <p>
                         @if (backup.Backup.OperationType === 'Sync') {
-                          <span i18n>Last successful sync:</span>
+                          <span i18n>Last completed sync:</span>
                         } @else {
-                          <span i18n>Last successful backup:</span>
+                          <span i18n>Last completed backup:</span>
                         }
                         <span
                           class="time-value"
@@ -213,6 +269,14 @@
                           <span class="time-value" [shTooltip]="next | relativeTime: timeType() !== 'actual'">
                             {{ next | relativeTime: timeType() === 'actual' }}
                           </span>
+                        </p>
+                      }
+
+                      @let runAfterName = runAfterNames()[backup.Backup.ID ?? ''];
+                      @if (runAfterName) {
+                        <p>
+                          <span i18n>Runs after:</span>
+                          <span class="time-value">{{ runAfterName }}</span>
                         </p>
                       }
 
@@ -262,23 +326,28 @@
                     } @else {
                       @let versions = getBackupVersionCount(backup);
                       @if (versions > 0) {
-                        <sh-chip
-                          class="simple success actionable"
-                          role="link"
-                          tabindex="0"
+                        <a
+                          class="versions-link"
                           [routerLink]="['/restore', backup.Backup.ID]"
-                          (keydown.enter)="$any($event.target).click()"
                           i18n-shTooltip
-                          shTooltip="Restore from this backup"
-                          i18n>
-                          {versions, plural, =1 {1 Version} other {{{ versions }} Versions}}
-                          <sh-icon>arrow-right</sh-icon>
-                        </sh-chip>
+                          shTooltip="Restore from this backup">
+                          <sh-chip class="simple success actionable" i18n>
+                            {versions, plural, =1 {1 Version} other {{{ versions }} Versions}}
+                            <sh-icon aria-hidden="true">arrow-right</sh-icon>
+                          </sh-chip>
+                        </a>
                       } @else {
                         <sh-chip class="simple success" i18n>No version yet</sh-chip>
                       }
                     }
 
+                    @let lastError = backup.Backup | lastRunError;
+                    @if (lastError) {
+                      <sh-chip class="simple error" [shTooltip]="lastError.message || null" i18n>
+                        <sh-icon>warning-circle</sh-icon>
+                        Last run failed
+                      </sh-chip>
+                    }
                     @if (isDisabled(backup)) {
                       <sh-chip class="simple warn" [shTooltip]="disabledTooltip" i18n>
                         <sh-icon>prohibit</sh-icon>
@@ -312,7 +381,7 @@
         </div>
       } @else if (viewMode() === 'details') {
         <sh-table
-          class="type-b"
+          class="type-b job-details"
           [data]="filteredBackups()"
           [loading]="backupsLoading()"
           [(sortByColumn)]="sortByColumn">
@@ -346,10 +415,10 @@
               <ng-container *ngTemplateOutlet="sortIcons" />
             </th>
             <th i18n>Version</th>
-            <th i18n>Actions</th>
+            <th class="job-details-actions" scope="col" i18n>Actions</th>
           </tr>
 
-          @for (backup of filteredBackups(); track $index) {
+          @for (backup of filteredBackups(); track backup.Backup.ID ?? backup) {
             @let running = isRunning(backup.Backup.ID);
             <tr [class.running]="running" [class.disabled]="isDisabled(backup)">
               <td>
@@ -390,6 +459,15 @@
                 } @else {
                   <ng-container>-</ng-container>
                 }
+                @if (!running) {
+                  @let lastError = backup.Backup | lastRunError;
+                  @if (lastError) {
+                    <sh-chip class="small simple error" [shTooltip]="lastError.message || null" i18n>
+                      <sh-icon>warning-circle</sh-icon>
+                      Failed
+                    </sh-chip>
+                  }
+                }
               </td>
               <td>
                 @let next = scheduledTimes()[backup.Backup.ID ?? ''];
@@ -407,6 +485,8 @@
                   <span class="time-value" [shTooltip]="next | relativeTime: timeType() !== 'actual'">
                     {{ next | relativeTime: timeType() === 'actual' }}
                   </span>
+                } @else if (runAfterNames()[backup.Backup.ID ?? '']; as runAfterName) {
+                  <span class="time-value" i18n>After {{ runAfterName }}</span>
                 } @else {
                   <ng-container>-</ng-container>
                 }
@@ -450,7 +530,7 @@
                 }
               </td>
 
-              <td>
+              <td class="job-details-actions">
                 <ng-container *ngTemplateOutlet="actions; context: { $implicit: backup }"></ng-container>
               </td>
             </tr>
@@ -542,137 +622,21 @@
 </ng-template>
 
 <ng-template #menu let-backup>
-  <sh-menu>
-    <button
-      type="button"
-      shButton
-      [shTooltip]="moreActionsLabel"
-      [attr.aria-label]="moreActionsLabel"
-      [class.loading]="loadingId() === backup.Backup.ID"
-      [class.success]="successId() === backup.Backup.ID">
-      @if (successId() === backup.Backup.ID) {
-        <sh-icon>check</sh-icon>
-      } @else {
-        <sh-icon>dots-three-vertical</sh-icon>
-      }
-    </button>
-
-    <ng-container menu>
-      @if (
-        backup.Backup.OperationType !== 'Sync' || hasSyncRestore() || !backup.Backup.ExternalID || hasEnableDisable()
-      ) {
-        <h3 title>Operations</h3>
-
-        @if (backup.Backup.OperationType !== 'Sync' || hasSyncRestore()) {
-          <button type="button" [routerLink]="['/restore', backup.Backup.ID]" i18n>
-            <sh-icon>clock-counter-clockwise</sh-icon>
-            Restore
-          </button>
-        }
-
-        @if (!backup.Backup.ExternalID) {
-          <button type="button" [routerLink]="['/backup', backup.Backup.ID, 'export']" i18n>
-            <sh-icon>export</sh-icon>
-            Export
-          </button>
-        }
-
-        @if (hasEnableDisable()) {
-          @if (isDisabled(backup)) {
-            <button type="button" (click)="setEnabled(backup.Backup.ID!, true)" i18n>
-              <sh-icon>check-circle</sh-icon>
-              Enable
-            </button>
-          } @else {
-            <button type="button" (click)="setEnabled(backup.Backup.ID!, false)" i18n>
-              <sh-icon>prohibit</sh-icon>
-              Disable
-            </button>
-          }
-        }
-
-        @if (!backup.Backup.ExternalID) {
-          <button type="button" [routerLink]="['/backup', backup.Backup.ID, 'delete']" i18n>
-            <sh-icon>x-circle</sh-icon>
-            Delete
-          </button>
-        }
-
-        <sh-divider />
-      }
-
-      <h3 title i18n>Advanced</h3>
-
-      <button type="button" [routerLink]="['/backup', backup.Backup.ID, 'database']" i18n>
-        <sh-icon>database</sh-icon>
-        Database
-      </button>
-
-      @if (backup.Backup.OperationType !== 'Sync') {
-        <button type="button" (click)="verifyFiles(backup.Backup.ID!)" i18n>
-          <sh-icon>check-square-offset</sh-icon>
-          Verify files
-        </button>
-
-        @if (hasRestoreTest()) {
-          <button type="button" (click)="testRestore(backup.Backup.ID!)" i18n>
-            <sh-icon>seal-check</sh-icon>
-            Test restore
-          </button>
-        }
-      }
-
-      <button type="button" [routerLink]="['/backup', backup.Backup.ID, 'commandline']" i18n>
-        <sh-icon>terminal-window</sh-icon>
-        Commandline
-      </button>
-
-      @if (backup.Backup.OperationType !== 'Sync') {
-        @if (hasSetVersionLabel()) {
-          <button type="button" [routerLink]="['/backup', backup.Backup.ID, 'version-labels']" i18n>
-            <sh-icon>tag</sh-icon>
-            Version labels
-          </button>
-        }
-
-        @if (hasDeleteVersions() || hasBrokenFiles() || hasPurgeFiles()) {
-          <sh-divider />
-
-          <h3 title i18n>Cleanup</h3>
-
-          @if (hasDeleteVersions()) {
-            <button type="button" [routerLink]="['/backup', backup.Backup.ID, 'delete-versions']" i18n>
-              <sh-icon>trash</sh-icon>
-              Delete versions
-            </button>
-          }
-
-          @if (hasPurgeFiles()) {
-            <button type="button" [routerLink]="['/backup', backup.Backup.ID, 'purge-files']" i18n>
-              <sh-icon>eraser</sh-icon>
-              Remove files
-            </button>
-          }
-
-          @if (hasBrokenFiles()) {
-            <button type="button" [routerLink]="['/backup', backup.Backup.ID, 'broken-files']" i18n>
-              <sh-icon>file-x</sh-icon>
-              Purge broken files
-            </button>
-          }
-        }
-      }
-
-      <sh-divider />
-
-      <h3 title i18n>Reporting</h3>
-
-      <button type="button" [routerLink]="['/backup', backup.Backup.ID, 'log']" i18n>
-        <sh-icon>notepad</sh-icon>
-        Log
-      </button>
-    </ng-container>
-  </sh-menu>
+  <button
+    type="button"
+    shButton
+    aria-haspopup="dialog"
+    [shTooltip]="moreActionsLabel"
+    [attr.aria-label]="moreActionsLabel"
+    [class.loading]="loadingId() === backup.Backup.ID"
+    [class.success]="successId() === backup.Backup.ID"
+    (click)="openActions(backup)">
+    @if (successId() === backup.Backup.ID) {
+      <sh-icon>check</sh-icon>
+    } @else {
+      <sh-icon>dots-three-vertical</sh-icon>
+    }
+  </button>
 </ng-template>
 
 <ng-template #sortIcons>

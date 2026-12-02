@@ -71,8 +71,11 @@
       </sh-alert>
     }
     @if (savedDestinations().length) {
-      <section class="saved-destinations">
-        <h4 i18n>Saved destinations</h4>
+      <app-destination-source-toggle [(value)]="destinationSource" />
+    }
+
+    @if (showSavedDestinations()) {
+      <section class="saved-destinations" aria-label="Saved destinations" i18n-aria-label>
         @for (saved of savedDestinations(); track saved.ID) {
           <app-destination-list-item [targetUrl]="saved.BaseUrl" [connectionStringId]="saved.ID" variant="type-a">
             @if (saved.Description) {
@@ -90,9 +93,9 @@
           </app-destination-list-item>
         }
       </section>
-      <p i18n>Or configure a new destination below.</p>
+    } @else {
+      <app-destination-list (setDestination)="setDestination($event)" />
     }
-    <app-destination-list (setDestination)="setDestination($event)" />
   }
 
   @if (hasDestination && connectionStringId() === null) {

@@ -15,6 +15,7 @@ import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ShipAlert, ShipAlertItemInternal, ShipAlertService } from '@ship-ui/core/ship-alert';
 import { ShipButton } from '@ship-ui/core/ship-button';
 import { ShipIcon } from '@ship-ui/core/ship-icon';
+import { ShipTooltip } from '@ship-ui/core/ship-tooltip';
 import { NotificationComponent } from '../../../notifications/notification/notification.component';
 import { NotificationsComponent } from '../../../notifications/notifications.component';
 import { NotificationsState } from '../../../notifications/notifications.state';
@@ -43,6 +44,7 @@ type Interval = ReturnType<typeof setInterval>;
     ShipAlert,
     ShipIcon,
     ShipButton,
+    ShipTooltip,
     ShipAlert,
     NotificationsComponent,
     NotificationComponent,
@@ -52,6 +54,23 @@ type Interval = ReturnType<typeof setInterval>;
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export default class ServiceHubComponent {
+  readonly alertsLabel = $localize`Alerts`;
+  readonly notificationsLabel = $localize`Notifications`;
+  private readonly alertsButton = viewChild.required('alertsButton', { read: ElementRef<HTMLButtonElement> });
+  private readonly notificationsButton = viewChild.required('notificationsButton', {
+    read: ElementRef<HTMLButtonElement>,
+  });
+
+  closeAlerts() {
+    this.toggleAlerts();
+    this.alertsButton().nativeElement.focus();
+  }
+
+  closeNotifications() {
+    this.toggleNotifications();
+    this.notificationsButton().nativeElement.focus();
+  }
+
   #shipAlertService = inject(ShipAlertService);
   #notificationsState = inject(NotificationsState);
 
@@ -81,31 +100,20 @@ export default class ServiceHubComponent {
       const history = this.alertHistory();
       const notifications = this.notifications();
 
-      if (notifications.length === 0) {
+      const newAlert = this.previousHistoryCount() !== history.length;
+      const newNotification = this.previousNotificationsCount() !== notifications.length;
+      this.previousHistoryCount.set(history.length);
+      this.previousNotificationsCount.set(notifications.length);
+
+      // An operation result must remain visible even when there are no server notifications.
+      if (history.length && newAlert && !this.isAlertsOpen()) {
+        this.shownMessage.set({ content: history[0], countDown: 3, type: 'alert' });
+        this.#startPreviewTimer();
+      } else if (notifications.length && newNotification && !this.isNotificationsOpen()) {
+        this.shownMessage.set({ content: notifications[0], countDown: 3, type: 'notification' });
+        this.#startPreviewTimer();
+      } else if (notifications.length === 0 && this.shownMessage()?.type === 'notification') {
         this.resetPreviewMessage();
-        return;
-      }
-
-      if (notifications.length && this.previousHistoryCount() !== history.length && !this.isNotificationsOpen()) {
-        this.shownMessage.set({
-          content: notifications[0] as NotificationDto,
-          countDown: 3,
-          type: 'notification',
-        });
-
-        this.previousHistoryCount.set(history.length);
-
-        this.#startPreviewTimer();
-      } else if (history.length && this.previousHistoryCount() !== history.length && !this.isAlertsOpen()) {
-        this.shownMessage.set({
-          content: history[0],
-          countDown: 3,
-          type: 'alert',
-        });
-
-        this.previousHistoryCount.set(history.length);
-
-        this.#startPreviewTimer();
       }
     });
 
@@ -161,6 +169,16 @@ export default class ServiceHubComponent {
 
   deleteAlertByIndex(id: string) {
     this.#shipAlertService.removeAlert(id);
+  }
+
+  dismissAllAlerts() {
+    this.alertHistory.set([]);
+    this.isAlertsOpen.set(false);
+  }
+
+  dismissAllNotifications() {
+    this.#notificationsState.deleteAllNotifications();
+    this.isNotificationsOpen.set(false);
   }
 
   private scrollToBottom() {

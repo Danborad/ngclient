@@ -104,24 +104,55 @@
   <section>
     <div class="left">
       <h3 i18n>Color theme</h3>
-      <p i18n>Customize your application theme</p>
+      <p i18n>Your choice is saved only in this browser. Default uses the default theme set below.</p>
     </div>
 
     <div class="right">
       <div class="themes">
-        <img
-          src="assets/images/light-theme.png"
-          [class.active]="!isDarkMode()"
-          alt="light theme"
-          (click)="setLightMode()" />
-
-        <img
-          src="assets/images/dark-theme.png"
-          [class.active]="isDarkMode()"
-          alt="dark theme"
-          (click)="setDarkMode()" />
-        <!-- <img src="assets/images/system-theme.png" alt="system theme" /> -->
+        @for (option of themeOptions(); track option.value) {
+          <button
+            type="button"
+            [class.active]="themePreferences.themeMode() === option.value"
+            [attr.aria-pressed]="themePreferences.themeMode() === option.value"
+            (click)="themePreferences.setThemeMode(option.value)">
+            <img [src]="option.image" alt="" />
+            {{ option.label }}
+          </button>
+        }
       </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="left">
+      <h3 i18n>Default theme</h3>
+      <p i18n>Used by any browser where no theme has been chosen. Changing it does not override anyone's own choice.</p>
+    </div>
+    <div class="right multiple">
+      <sh-select
+        [options]="serverThemeOptions"
+        [disabled]="
+          !themePreferences.serverThemeLoaded() ||
+          themePreferences.serverThemeLoading() ||
+          themePreferences.serverThemeLoadError() ||
+          themePreferences.serverThemeSaving()
+        "
+        value="value"
+        label="label"
+        [isClearable]="false"
+        (selectedOptionsChange)="selectServerTheme($event)">
+        <input type="text" aria-label="Default theme" i18n-aria-label appNullableText [formField]="serverThemeField" />
+      </sh-select>
+      @if (themePreferences.serverThemeLoadError()) {
+        <p role="alert" i18n>Could not load the default theme.</p>
+        <button shButton type="button" (click)="themePreferences.loadServerTheme()" i18n>Retry</button>
+      }
+      @if (themePreferences.serverThemeSaveError()) {
+        <p role="alert" i18n>Could not save the default theme. Please try again.</p>
+      }
+      @if (themePreferences.serverThemeSaving()) {
+        <p role="status" i18n>Saving default theme…</p>
+      }
     </div>
   </section>
 
@@ -134,7 +165,7 @@
     <div class="right passphrase-form">
       @if (showPassphraseForm()) {
         <sh-alert color="warn" i18n>
-          Changing the passphrase signs out everyone using Duplicati, including you, and revokes all issued access
+          Changing the passphrase signs out everyone using {{ appName }}, including you, and revokes all issued access
           tokens. You need to sign in again with the new passphrase afterwards.
         </sh-alert>
 
@@ -142,23 +173,22 @@
           <label for="password" i18n>Passphrase</label>
           <input
             type="password"
-            name="password"
+            id="password"
             autocomplete="new-password"
             i18n-placeholder
             placeholder="Enter new password"
-            [(ngModel)]="passphrase" />
+            [formField]="inputForm.passphrase" />
         </sh-form-field>
 
         <sh-form-field>
           <label for="repeatPassword" i18n>Repeat passphrase</label>
           <input
             type="password"
-            name="repeatPassword"
+            id="repeatPassword"
             autocomplete="new-password"
             i18n-placeholder
             placeholder="Repeat password"
-            [disabled]="passphrase().length === 0"
-            [(ngModel)]="repeatPassphrase" />
+            [formField]="inputForm.repeatPassphrase" />
 
           @if (passphrase().length !== 0 && passphrase() === repeatPassphrase()) {
             <sh-icon suffix class="sh-success">check</sh-icon>
@@ -202,6 +232,27 @@
 
   <section>
     <div class="left">
+      <h3 i18n>Sign out when idle</h3>
+      <p i18n>
+        The interface keeps you signed in for as long as it is open. Choose a time to be signed out automatically when
+        this browser has not been used for that long. The setting is stored in this browser only.
+      </p>
+    </div>
+
+    <div class="right">
+      <sh-select
+        [options]="idleLogoutOptions()"
+        value="value"
+        label="label"
+        [isClearable]="false"
+        (selectedOptionsChange)="updateIdleLogout($event)">
+        <input type="text" [ngModel]="idleLogoutCtrl()" [ngModelOptions]="{ standalone: true }" />
+      </sh-select>
+    </div>
+  </section>
+
+  <section>
+    <div class="left">
       <h3 i18n>Language</h3>
       <p i18n>Select a language for the platform</p>
     </div>
@@ -214,7 +265,7 @@
         [isClearable]="false"
         [inlineSearch]="true"
         (selectedOptionsChange)="updateLocale($event)">
-        <input type="text" [ngModel]="langCtrl()" [ngModelOptions]="{ standalone: true }" />
+        <input type="text" appNullableText [formField]="languageField" />
       </sh-select>
     </div>
   </section>
@@ -226,25 +277,31 @@
     </div>
 
     <div class="right multiple">
-      <sh-toggle
-        class="primary raised"
-        [checked]="fileTreeFoldersFirst()"
-        (checkedChange)="setFileTreeFoldersFirst($event)">
+      <sh-toggle class="primary raised">
+        <input
+          type="checkbox"
+          id="file-tree-folders-first"
+          [formField]="fileTreeSortingForm.foldersFirst"
+          (keydown.space)="$event.stopPropagation()"
+          (change)="setFileTreeFoldersFirst(fileTreeSortingForm.foldersFirst().value())" />
         @if (fileTreeFoldersFirst()) {
-          <label i18n>Folders are shown before files</label>
+          <label for="file-tree-folders-first" i18n>Folders are shown before files</label>
         } @else {
-          <label i18n>Files and folders are mixed together</label>
+          <label for="file-tree-folders-first" i18n>Files and folders are mixed together</label>
         }
       </sh-toggle>
 
-      <sh-toggle
-        class="primary raised"
-        [checked]="fileTreeCaseSensitiveSort()"
-        (checkedChange)="setFileTreeCaseSensitiveSort($event)">
+      <sh-toggle class="primary raised">
+        <input
+          type="checkbox"
+          id="file-tree-case-sensitive"
+          [formField]="fileTreeSortingForm.caseSensitive"
+          (keydown.space)="$event.stopPropagation()"
+          (change)="setFileTreeCaseSensitiveSort(fileTreeSortingForm.caseSensitive().value())" />
         @if (fileTreeCaseSensitiveSort()) {
-          <label i18n>Sorting is case sensitive</label>
+          <label for="file-tree-case-sensitive" i18n>Sorting is case sensitive</label>
         } @else {
-          <label i18n>Sorting is case insensitive</label>
+          <label for="file-tree-case-sensitive" i18n>Sorting is case insensitive</label>
         }
       </sh-toggle>
     </div>
@@ -294,14 +351,14 @@
       @if (allowRemoteAccess()) {
         <sh-form-field>
           <label for="allowedHostnames" i18n>Allowed hostnames</label>
-          <textarea type="text" id="allowedHostnames" [(ngModel)]="allowedHostnames"></textarea>
+          <textarea id="allowedHostnames" [formField]="allowedHostnamesForm.hostnames"></textarea>
         </sh-form-field>
 
         <sh-alert type="primary" i18n>
-          To prevent various DNS based attacks, Duplicati limits the allowed hostnames to the ones listed here. Direct
-          IP access and localhost is always allowed. Multiple hostnames can be supplied with a semicolon separator. If
-          any of the allowed hostnames is an asterisk (*), all hostnames are allowed and this feature is disabled. If
-          the field is empty, only IP address and localhost access is allowed.
+          To prevent various DNS based attacks, {{ appName }} limits the allowed hostnames to the ones listed here.
+          Direct IP access and localhost is always allowed. Multiple hostnames can be supplied with a semicolon
+          separator. If any of the allowed hostnames is an asterisk (*), all hostnames are allowed and this feature is
+          disabled. If the field is empty, only IP address and localhost access is allowed.
         </sh-alert>
 
         <button
@@ -313,6 +370,20 @@
           Update allowed hostnames
         </button>
       }
+    </div>
+  </section>
+
+  <section>
+    <div class="left">
+      <h3 i18n>HTTPS certificate</h3>
+      <p i18n>
+        Upload a PFX (PKCS #12) certificate with its private key for the server to use for HTTPS. The certificate
+        replaces the one the server uses now, including a certificate generated by {{ appName }}.
+      </p>
+    </div>
+
+    <div class="right">
+      <app-ssl-certificate />
     </div>
   </section>
 
@@ -341,24 +412,55 @@
     </div>
   </section>
 
+  @if (hasQueueCompletionAction()) {
+    <section>
+      <div class="left">
+        <h3 i18n>Script to run after the queue</h3>
+        <p i18n>
+          When starting all backups, you can choose to run this script once the queue has completed, for example to shut
+          down the computer in your own way. The script runs on the computer where {{ appName }} is running, and only
+          when you choose it. Enter the full path to an executable file; on Windows, use a program or a batch file.
+        </p>
+      </div>
+
+      <div class="right remote-access-form">
+        <sh-form-field>
+          <label for="postQueueScript" i18n>Script path</label>
+          <input type="text" id="postQueueScript" autocomplete="off" [formField]="postQueueScriptForm.path" />
+        </sh-form-field>
+
+        <button
+          shButton
+          class="raised primary"
+          [class.loading]="updatingPostQueueScript()"
+          [disabled]="updatingPostQueueScript()"
+          (click)="updatePostQueueScript()"
+          i18n>
+          Update script
+        </button>
+      </div>
+    </section>
+  }
+
   @if (powerModeOptions().length > 0) {
     <section>
       <div class="left">
         <h3 i18n>Power mode provider</h3>
         <p i18n>
-          The power mode provider monitors the system for when it enters a low power state and pauses Duplicati. When
-          the system resumes, Duplicati will resume as well. Choosing the None option disables detection of low power
-          states and Duplicati will run all the time.
+          The power mode provider monitors the system for when it enters a low power state and pauses {{ appName }}.
+          When the system resumes, {{ appName }} will resume as well. Choosing the None option disables detection of low
+          power states and {{ appName }} will run all the time.
         </p>
       </div>
 
       <div class="right">
-        <sh-select [options]="powerModeOptions()" value="value" label="label" [isClearable]="false">
-          <input
-            type="text"
-            [ngModel]="powerModeCtrl()"
-            (ngModelChange)="updatePowerMode($event)"
-            [ngModelOptions]="{ standalone: true }" />
+        <sh-select
+          [options]="powerModeOptions()"
+          value="value"
+          label="label"
+          [isClearable]="false"
+          (selectedOptionsChange)="updatePowerMode($event)">
+          <input type="text" appNullableText [formField]="powerModeField" />
         </sh-select>
       </div>
     </section>
@@ -371,7 +473,7 @@
         <p i18n>
           The time zone the server uses when scheduling backups. Scheduled times are kept at the same local time across
           daylight saving changes in this time zone. The system default is the time zone of the machine running
-          Duplicati.
+          {{ appName }}.
         </p>
       </div>
 
@@ -384,7 +486,7 @@
           [isClearable]="false"
           [inlineSearch]="true"
           (selectedOptionsChange)="updateServerTimezone($event)">
-          <input type="text" [ngModel]="serverTimezone()" [ngModelOptions]="{ standalone: true }" />
+          <input type="text" appNullableText [formField]="serverTimezoneField" />
 
           <!-- The select takes the first TemplateRef in its content as the option template, and an @if block is one:
                without this template the spinner block below would be rendered in place of the selected label -->
@@ -414,21 +516,28 @@
 
     <div class="right radios">
       <div class="radio-option" (click)="setNewChannel('')">
-        <sh-radio class="primary raised" [checked]="updateChannel() === ''" i18n>
+        <sh-radio class="primary raised" i18n>
           Default ({{ sysinfo()?.DefaultUpdateChannel }})
+          <input type="radio" value="" [formField]="updateChannelField" />
         </sh-radio>
 
         <p i18n>Same as the base install version: {{ sysinfo()?.ServerVersionType }}</p>
       </div>
 
       <div class="radio-option" (click)="setNewChannel('stable')">
-        <sh-radio class="primary raised" [checked]="updateChannel() === 'stable'" i18n>Stable</sh-radio>
+        <sh-radio class="primary raised" i18n>
+          Stable
+          <input type="radio" value="stable" [formField]="updateChannelField" />
+        </sh-radio>
 
         <p i18n>Official stable release.</p>
       </div>
 
       <div class="radio-option" (click)="setNewChannel('beta')">
-        <sh-radio class="primary raised" [checked]="updateChannel() === 'beta'" i18n>Beta</sh-radio>
+        <sh-radio class="primary raised" i18n>
+          Beta
+          <input type="radio" value="beta" [formField]="updateChannelField" />
+        </sh-radio>
 
         <p i18n>
           Try out the new features that we are working on. Test a backup and restore before using this in production
@@ -437,13 +546,19 @@
       </div>
 
       <div class="radio-option" (click)="setNewChannel('experimental')">
-        <sh-radio class="primary raised" [checked]="updateChannel() === 'experimental'" i18n>Experimental</sh-radio>
+        <sh-radio class="primary raised" i18n>
+          Experimental
+          <input type="radio" value="experimental" [formField]="updateChannelField" />
+        </sh-radio>
 
         <p i18n>Early previews of new features. Not for use with important data.</p>
       </div>
 
       <div class="radio-option" (click)="setNewChannel('canary')">
-        <sh-radio class="primary raised" [checked]="updateChannel() === 'canary'" i18n>Canary</sh-radio>
+        <sh-radio class="primary raised" i18n>
+          Canary
+          <input type="radio" value="canary" [formField]="updateChannelField" />
+        </sh-radio>
 
         <p i18n>Builds for developers and testers only. Not for use with important data.</p>
       </div>
@@ -453,26 +568,24 @@
     <div class="left">
       <h3 i18n>Pause after startup or hibernation</h3>
       <p i18n>
-        Duplicati will run when started, but will remain in paused state for the duration. Duplicati will occupy minimal
-        system resources and no backups will be run.
+        {{ appName }} will run when started, but will remain in paused state for the duration. {{ appName }} will occupy
+        minimal system resources and no backups will be run.
       </p>
     </div>
 
     <div class="right">
       <div class="field-row">
         <sh-range-slider [unit]="timeType() === 'none' ? 's' : timeType()" class="raised primary">
-          <input
-            type="range"
-            [min]="timeRange()[0]"
-            [max]="timeRange()[1]"
-            [disabled]="timeType() === 'none'"
-            [(ngModel)]="timeValue"
-            (ngModelChange)="updateTimeValue($event)"
-            [ngModelOptions]="{ standalone: true }" />
+          <input type="range" [formField]="timeValueField" (input)="scheduleStartupDelay()" />
         </sh-range-slider>
 
-        <sh-select [options]="timeTypeOptions()" [isClearable]="false" label="label" value="value">
-          <input type="text" [ngModel]="timeType()" (ngModelChange)="updateTimeType($event)" />
+        <sh-select
+          [options]="timeTypeOptions()"
+          [isClearable]="false"
+          label="label"
+          value="value"
+          (selectedOptionsChange)="updateTimeType($event)">
+          <input type="text" appNullableText [formField]="timeTypeField" />
 
           <ng-template let-option>
             {{ option.label }}
@@ -536,12 +649,10 @@
           [options]="usageStatisticsOptions()"
           [disabled]="updatingUsageStatistics()"
           label="label"
-          value="value">
-          <input
-            type="text"
-            [ngModel]="usageStatistics()"
-            (ngModelChange)="updateUsageStatistics($event)"
-            [ngModelOptions]="{ standalone: true }" />
+          value="value"
+          (selectedOptionsChange)="selectUsageStatistics($event)"
+          (cleared)="updateUsageStatistics('default')">
+          <input type="text" appNullableText [formField]="usageStatisticsField" />
 
           <ng-template let-option>
             {{ option.label }}
@@ -594,15 +705,17 @@
 
         @if (hasMcpServer()) {
           <p i18n>MCP server</p>
-          <sh-toggle
-            class="primary raised"
-            [checked]="mcpServerToggleChecked()"
-            [disabled]="updatingMcpServerState()"
-            (checkedChange)="saveMcpServerState($event)">
+          <sh-toggle class="primary raised">
+            <input
+              id="mcp-server"
+              type="checkbox"
+              [formField]="mcpServerField"
+              (keydown.space)="$event.stopPropagation()"
+              (change)="saveMcpServerState(mcpServerField().value())" />
             @if (isMcpServerEnabled()) {
-              <label i18n>AI agents with an access token can use the MCP endpoint at /mcp</label>
+              <label for="mcp-server" i18n>AI agents with an access token can use the MCP endpoint at /mcp</label>
             } @else {
-              <label i18n>The MCP endpoint is disabled</label>
+              <label for="mcp-server" i18n>The MCP endpoint is disabled</label>
             }
           </sh-toggle>
         }

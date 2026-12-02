@@ -5,7 +5,10 @@
   </sh-button-group>
 }
 
-<div class="section" [class.hidden]="!searchMode() && pathDiscoveryMethod() !== 'browse'">
+<div
+  class="section"
+  [class.hidden]="!searchMode() && pathDiscoveryMethod() !== 'browse'"
+  [class.has-restore-groups]="hasRestoreFileGroups()">
   <div class="tree-header">
     <ng-content select="label" ngProjectAs="label"></ng-content>
 
@@ -25,6 +28,13 @@
     </button>
   </div>
 
+  @if (hasRestoreFileGroups()) {
+    <p class="restore-group-help" [id]="restoreGroupHelpId()" i18n>
+      File groups organize individually backed-up files. Selecting a group selects those files; the folder's own
+      attributes were not backed up.
+    </p>
+  }
+
   <div
     class="browse-files"
     [class.visualize-accepted]="accepts()"
@@ -32,6 +42,7 @@
     role="tree"
     aria-label="Files and folders"
     i18n-aria-label
+    [attr.aria-describedby]="hasRestoreFileGroups() ? restoreGroupHelpId() : null"
     [attr.aria-multiselectable]="multiSelect()"
     [attr.aria-disabled]="disabled() || null"
     [attr.aria-busy]="isLoading() !== null">
@@ -70,6 +81,9 @@
 
               <div class="text">
                 <span>{{ node.text }}</span>
+                @if (node.attributeExclusion) {
+                  <span class="attribute-exclusion">({{ node.attributeExclusion }})</span>
+                }
               </div>
             </div>
           } @else {
@@ -79,6 +93,7 @@
               role="treeitem"
               [id]="treeItemId(node)"
               [attr.aria-label]="treeItemLabel(node)"
+              [attr.aria-description]="treeItemDescription(node)"
               [attr.aria-level]="data.level + 1"
               [attr.aria-posinset]="position + 1"
               [attr.aria-setsize]="treeSetSize(children)"
@@ -90,10 +105,14 @@
               [attr.aria-selected]="!multiSelect() ? treeSelectionState(node) : null"
               [attr.aria-checked]="multiSelect() ? treeSelectionState(node) : null"
               [class.accepted]="node.accepted === true"
-              [class.active]="node.evalState === TreeEvalEnum.Included"
+              [class.active]="node.evalState === TreeEvalEnum.Included && !node.attributeExclusion"
               [class.indeterminate]="node.isIndeterminate"
+              [class.attribute-excluded]="!!node.attributeExclusion"
+              [class.partially-excluded]="node.hasExcludedDescendants === true"
               [class.excluded]="
-                node.evalState === TreeEvalEnum.Excluded || node.evalState === TreeEvalEnum.ExcludedByParent
+                node.attributeExclusion ||
+                node.evalState === TreeEvalEnum.Excluded ||
+                node.evalState === TreeEvalEnum.ExcludedByParent
               "
               [class.open]="isTreeNodeExpanded(node)"
               [class.usually-hidden]="node.hidden"
@@ -106,7 +125,7 @@
               <div
                 class="icon"
                 [class.file]="node.cls === 'file'"
-                [attr.title]="treeNodeBadge(node)?.label ?? null"
+                [attr.title]="treeNodeLinkTarget(node) ?? treeNodeBadge(node)?.label ?? null"
                 (click)="toggleTreeNode($event, node)">
                 @if (node.id !== '/') {
                   @if (isTreeNodeExpanded(node)) {
@@ -140,8 +159,15 @@
                 }
               </div>
 
-              <div class="text">
+              <!-- The tooltip sits here and not on the row: sh-list styles its direct [title] children as section titles -->
+              <div class="text" [attr.title]="node.hasExcludedDescendants ? excludedDescendantsLabel : null">
                 <span>{{ node.text }}</span>
+                @if (node.restoreGroupPaths) {
+                  <span class="size restore-group-label" i18n>(File group)</span>
+                }
+                @if (node.attributeExclusion) {
+                  <span class="attribute-exclusion">({{ node.attributeExclusion }})</span>
+                }
                 @if (lockedLinkLabel(node); as label) {
                   <span class="size">({{ label }})</span>
                 }
@@ -155,6 +181,10 @@
                   </span>
                 }
               </div>
+
+              @if (node.cls === 'file' && !node.isGenerated && fileRowAction(); as action) {
+                <ng-container *ngTemplateOutlet="action; context: { $implicit: node.id }"></ng-container>
+              }
 
               @if (offersIncludePicker(node)) {
                 @let picked = isPickedFolder(node);
@@ -172,6 +202,10 @@
                 </button>
               }
             </div>
+
+            @if (node.cls === 'file' && !node.isGenerated && fileRowDetails(); as details) {
+              <ng-container *ngTemplateOutlet="details; context: { $implicit: node.id }"></ng-container>
+            }
 
             @if (node.children.length > 0) {
               <div role="group" [id]="treeGroupId(node)">
@@ -193,8 +227,9 @@
 
   <div class="footer">
     @if (!accepts() && !isByBackupSettings() && customRemoteMode() === null && !searchMode()) {
-      <sh-toggle [(checked)]="_showHiddenNodes" class="primary raised browse-files-toggle" i18n>
+      <sh-toggle class="primary raised browse-files-toggle" i18n>
         Show hidden {{ showFiles() ? 'files' : 'folders' }}
+        <input type="checkbox" [formField]="showHiddenField" />
       </sh-toggle>
     }
 
@@ -241,7 +276,7 @@
       </div>
 
       <sh-form-field>
-        <textarea id="targetUrl" autocomplete="off" [(ngModel)]="createFolderPath"></textarea>
+        <textarea id="targetUrl" autocomplete="off" [formField]="inputForm.createFolderPath" appNullableText></textarea>
       </sh-form-field>
     </div>
 

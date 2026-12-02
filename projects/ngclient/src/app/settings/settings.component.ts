@@ -1,4 +1,16 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, viewChild } from '@angular/core';
+import { disabled, form, FormField, max, min } from '@angular/forms/signals';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  DestroyRef,
+  effect,
+  inject,
+  linkedSignal,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { NullableTextControl } from '../backup/general/nullable-text-control';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { ShipAlert } from '@ship-ui/core/ship-alert';
 import { ShipButton } from '@ship-ui/core/ship-button';
@@ -16,11 +28,12 @@ import { ShipToggle } from '@ship-ui/core/ship-toggle';
 import { ShipTooltip } from '@ship-ui/core/ship-tooltip';
 import { finalize } from 'rxjs';
 import StatusBarComponent from '../core/components/status-bar/status-bar.component';
+import { getAppName } from '../core/functions/app-name';
 import { LANGUAGES, mapLocale } from '../core/locales/locales.utility';
 import { LOCALSTORAGE } from '../core/services/localstorage.token';
 import { AppAuthState } from '../core/states/app-auth.state';
 import { SysinfoState } from '../core/states/sysinfo.state';
-import { LayoutState } from '../layout/layout.state';
+import { LayoutState, ServerTheme, ThemeMode } from '../layout/layout.state';
 import AdvancedOptionsSettingsComponent from './advanced-options-settings/advanced-options-settings.component';
 import { getMcpServerDisableWarning } from './mcp-tokens/mcp-token-settings';
 import { McpTokensComponent } from './mcp-tokens/mcp-tokens.component';
@@ -28,6 +41,7 @@ import { NotificationSettingsComponent } from './notification-settings/notificat
 import { RemoteControlComponent } from './remote-control/remote-control.component';
 import { RemoteControlState } from './remote-control/remote-control.state';
 import { ServerSettingsService } from './server-settings.service';
+import { SslCertificateComponent } from './ssl-certificate/ssl-certificate.component';
 import {
   SERVER_TIMEZONE_KEY,
   toServerTimezoneControlValue,
@@ -35,9 +49,10 @@ import {
   toServerTimezoneSetting,
 } from './server-timezone-settings';
 
-import { debounceSignal } from '../core/functions/debounce-signal';
 import { ConfirmDialogComponent } from '../core/components/confirm-dialog/confirm-dialog.component';
 import { FileTreeState } from '../core/states/file-tree.state';
+import { IdleLogoutState } from '../core/states/idle-logout.state';
+import { toIdleLogoutMinutes, toIdleLogoutOptions } from './idle-logout-settings';
 import { RelayconfigState } from '../core/states/relayconfig.state';
 import {
   toUsageReporterLevel,
@@ -47,6 +62,12 @@ import {
 } from './usage-statistics-settings';
 
 type UpdateChannel = '' | 'stable' | 'beta' | 'experimental' | 'canary';
+
+const THEME_IMAGES: Record<ServerTheme, string> = {
+  light: 'assets/images/light-theme.png',
+  dark: 'assets/images/dark-theme.png',
+  system: 'assets/images/system-theme.png',
+};
 
 const TIME_OPTIONS = [
   {
@@ -72,11 +93,14 @@ type TimeTypes = (typeof TIME_OPTIONS)[number]['value'];
 @Component({
   selector: 'app-settings',
   imports: [
+    FormField,
+    NullableTextControl,
     FormsModule,
     ReactiveFormsModule,
     StatusBarComponent,
     RemoteControlComponent,
     McpTokensComponent,
+    SslCertificateComponent,
     AdvancedOptionsSettingsComponent,
     NotificationSettingsComponent,
     ShipButton,
@@ -98,6 +122,9 @@ type TimeTypes = (typeof TIME_OPTIONS)[number]['value'];
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export default class SettingsComponent {
+  /** The name of the application, shown in the texts of the page */
+  appName = getAppName();
+
   #dialog = inject(ShipDialogService);
   #layoutState = inject(LayoutState);
   #sysinfo = inject(SysinfoState);
@@ -109,18 +136,39 @@ export default class SettingsComponent {
   #initLang = mapLocale(this.#ls.getItem('locale'));
 
   sysinfo = this.#sysinfo.systemInfo;
-  isDarkMode = this.#layoutState.isDarkMode;
+  themePreferences = this.#layoutState;
+  serverThemeField = form(linkedSignal<string>(() => this.themePreferences.serverTheme()));
+  // The server default tile previews whichever theme the server default currently resolves to.
+  themeOptions = computed<{ value: ThemeMode; label: string; image: string }[]>(() => [
+    { value: 'light', label: $localize`Light`, image: THEME_IMAGES.light },
+    { value: 'dark', label: $localize`Dark`, image: THEME_IMAGES.dark },
+    { value: 'system', label: $localize`Operating system`, image: THEME_IMAGES.system },
+    { value: 'server', label: $localize`Default`, image: THEME_IMAGES[this.#layoutState.serverTheme()] },
+  ]);
+  serverThemeOptions: { value: ServerTheme; label: string }[] = [
+    { value: 'system', label: $localize`Operating system` },
+    { value: 'light', label: $localize`Light` },
+    { value: 'dark', label: $localize`Dark` },
+  ];
+
+  selectServerTheme(selected: unknown[]) {
+    const theme = this.serverThemeOptions.find((option) => option === selected[0])?.value;
+    if (theme) this.themePreferences.saveServerTheme(theme);
+  }
 
   editAs = signal<'list' | 'text'>('list');
   previousLang = this.#initLang;
-  langCtrl = signal<string>(this.#initLang);
+  languageField = form(signal<string>(this.#initLang));
   powerModeCtrl = signal<string>('');
+  powerModeField = form(linkedSignal(() => this.powerModeCtrl()));
   usageStatistics = signal<UsageStatisticsControlValue>('default');
+  usageStatisticsField = form(linkedSignal<string>(() => this.usageStatistics()));
   updatingUsageStatistics = signal(false);
   remoteControlStatus = this.#remoteControlState.statusMessage;
   remoteControlState = this.#remoteControlState.state;
   updatingChannel = signal(false);
   updateChannel = signal<UpdateChannel>('');
+  updateChannelField = form(this.updateChannel);
   isUsingRelay = this.#relayConfigState.relayIsEnabled;
   defaultClient = signal(this.#getDefaultClient());
   hasIpcController = this.#sysinfo.hasIpcController;
@@ -162,7 +210,7 @@ export default class SettingsComponent {
   }
 
   allowRemoteAccess = signal(false); // if true then send 'any' if false then send 'loopback'
-  allowedHostnames = signal<string>('');
+  allowedHostnamesForm = form(signal({ hostnames: '' }));
   loadedAllowedHostnames = signal<string>('');
   updatingRemoteAccess = signal(false);
   updatingAllowedHosts = signal(false);
@@ -180,6 +228,9 @@ export default class SettingsComponent {
   isControllerIpcEnabled = this.#serverSettingsService.isControllerIpcEnabled;
   fileTreeFoldersFirst = this.#fileTreeState.foldersFirst;
   fileTreeCaseSensitiveSort = this.#fileTreeState.caseSensitiveSort;
+  fileTreeSortingForm = form(
+    signal({ foldersFirst: this.fileTreeFoldersFirst(), caseSensitive: this.fileTreeCaseSensitiveSort() })
+  );
 
   setFileTreeFoldersFirst($event: boolean) {
     this.#fileTreeState.setFoldersFirst($event);
@@ -199,7 +250,7 @@ export default class SettingsComponent {
   }
 
   updateAllowedHostnames() {
-    const allowedHostnames = this.allowedHostnames();
+    const allowedHostnames = this.allowedHostnamesForm.hostnames().value();
 
     this.updatingAllowedHosts.set(true);
 
@@ -279,6 +330,19 @@ export default class SettingsComponent {
       });
   }
 
+  // The script that "Start all" can run when the queue has completed, on a server with that feature
+  hasQueueCompletionAction = this.#sysinfo.hasQueueCompletionAction;
+  postQueueScriptForm = form(signal({ path: '' }));
+  updatingPostQueueScript = signal(false);
+
+  updatePostQueueScript() {
+    this.updatingPostQueueScript.set(true);
+    this.#serverSettingsService
+      .setPostQueueProcessingScript(this.postQueueScriptForm.path().value())
+      .pipe(finalize(() => this.updatingPostQueueScript.set(false)))
+      .subscribe();
+  }
+
   hasMcpServer = this.#sysinfo.hasMcpServer;
   isMcpServerEnabled = this.#serverSettingsService.isMcpServerEnabled;
   updatingMcpServerState = signal(false);
@@ -287,6 +351,10 @@ export default class SettingsComponent {
   /** What the toggle shows while the user is asked to confirm; null when it shows the setting */
   #mcpServerToggleOverride = signal<boolean | null>(null);
   mcpServerToggleChecked = computed(() => this.#mcpServerToggleOverride() ?? this.isMcpServerEnabled());
+  mcpServerField = form(
+    linkedSignal(() => this.mcpServerToggleChecked()),
+    (field) => disabled(field, () => this.updatingMcpServerState())
+  );
 
   saveMcpServerState($event: boolean) {
     const enabled = !!$event;
@@ -339,8 +407,11 @@ export default class SettingsComponent {
   #auth = inject(AppAuthState);
   showPassphraseForm = signal(false);
   isUpdating = signal(false);
-  passphrase = signal('');
-  repeatPassphrase = signal('');
+  inputForm = form(signal({ passphrase: '', repeatPassphrase: '' }), (fields) =>
+    disabled(fields.repeatPassphrase, ({ valueOf }) => valueOf(fields.passphrase).length === 0)
+  );
+  passphrase = this.inputForm.passphrase().value;
+  repeatPassphrase = this.inputForm.repeatPassphrase().value;
   passwordUpdated = signal(false);
 
   updatePassphrase() {
@@ -374,6 +445,18 @@ export default class SettingsComponent {
     this.showPassphraseForm.set(false);
   }
 
+  #idleLogout = inject(IdleLogoutState);
+  idleLogoutMinutes = this.#idleLogout.idleLogoutMinutes;
+  idleLogoutCtrl = computed(() => String(this.idleLogoutMinutes()));
+  idleLogoutOptions = computed(() => toIdleLogoutOptions(this.idleLogoutMinutes()));
+
+  updateIdleLogout(selected: unknown[]) {
+    const minutes = toIdleLogoutMinutes(selected, this.idleLogoutOptions());
+    if (minutes === null || minutes === this.idleLogoutMinutes()) return;
+
+    this.#idleLogout.setIdleLogoutMinutes(minutes);
+  }
+
   languageOptions = signal([...LANGUAGES].sort((a, b) => a.label.localeCompare(b.label)));
 
   powerModeOptions = computed(() => {
@@ -394,6 +477,7 @@ export default class SettingsComponent {
   usageStatisticsOptions = signal(USAGE_STATISTICS_OPTIONS);
 
   serverTimezone = signal<string>(toServerTimezoneControlValue(''));
+  serverTimezoneField = form(linkedSignal(() => this.serverTimezone()));
   updatingServerTimezone = signal(false);
   // Only servers reporting their time zones get the control: without the list there is nothing to pick from
   hasServerTimezones = computed(() => this.#sysinfo.timeZones().length > 0);
@@ -406,16 +490,15 @@ export default class SettingsComponent {
 
   timeTypeOptions = signal(TIME_OPTIONS);
   timeType = signal<TimeTypes>('none');
-  timeValue = debounceSignal<number>(0, 300);
-  timeRange = computed(() => {
-    const timeType = this.timeType();
-
-    return timeType === 'h' ? [1, 24] : [1, 60];
+  timeValue = signal(0);
+  timeValueField = form(this.timeValue, (field) => {
+    disabled(field, () => this.timeType() === 'none');
+    min(field, 1);
+    max(field, () => (this.timeType() === 'h' ? 24 : 60));
   });
+  timeTypeField = form(linkedSignal(() => this.timeType()));
 
-  // Bound to the select's selection event rather than the input's ngModelChange:
-  // the inline search types into the same input, so ngModelChange would fire
-  // with search text (which can coincide with a language code such as "da").
+  // Only a selected option changes the locale. The same input also handles inline search.
   updateLocale(selected: unknown[]) {
     const newLocale = (selected[0] as { value?: string } | undefined)?.value;
     if (!newLocale || newLocale === this.previousLang) return;
@@ -425,7 +508,7 @@ export default class SettingsComponent {
     window.location.reload();
   }
 
-  // Bound to the selection event rather than ngModelChange, as the inline search types into the same input
+  // Only an option selection may save the time zone. The field also receives inline search text.
   updateServerTimezone(selected: unknown[]) {
     const newValue = (selected[0] as { value?: string } | undefined)?.value;
     if (!newValue || newValue === this.serverTimezone()) return;
@@ -444,25 +527,26 @@ export default class SettingsComponent {
       });
   }
 
-  updateTimeValue(newTimeValue: number) {
-    this.timeValue.set(newTimeValue);
-    this.#setStartupDelay();
-  }
-
-  updateTimeType(newTimeType: string) {
+  updateTimeType(selected: unknown[]) {
+    const option = this.timeTypeOptions().find((entry) => entry === selected[0]);
     const prevTimeType = this.timeType();
+    if (!option || option.value === prevTimeType) return;
 
     if (prevTimeType === 'none') {
       this.timeValue.set(1);
     }
 
-    this.timeType.set(newTimeType);
-    this.#setStartupDelay();
+    this.timeType.set(option.value);
+    this.scheduleStartupDelay();
   }
 
   #setStartupDelayTimeoutId?: ReturnType<typeof setTimeout>;
 
-  #setStartupDelay() {
+  constructor() {
+    inject(DestroyRef).onDestroy(() => clearTimeout(this.#setStartupDelayTimeoutId));
+  }
+
+  scheduleStartupDelay() {
     if (this.#setStartupDelayTimeoutId) {
       clearTimeout(this.#setStartupDelayTimeoutId);
     }
@@ -475,7 +559,7 @@ export default class SettingsComponent {
       const startupDelay = timeType === 'none' || timeValue === 0 ? '' : `${timeValue}${timeType}`;
       if (startupDelay === this.#serverSettingsService.serverSettings()?.['startup-delay']) return;
 
-      this.#serverSettingsService.setStartupDelay(startupDelay).subscribe();
+      this.#serverSettingsService.setStartupDelay(startupDelay).subscribe({ error: () => {} });
     }, 1000);
   }
 
@@ -496,12 +580,19 @@ export default class SettingsComponent {
       });
   }
 
-  updatePowerMode(newPowerMode: string) {
-    const previousPowerMode = this.powerModeCtrl();
-    if (previousPowerMode === newPowerMode) return;
-    if (newPowerMode === 'default') newPowerMode = '';
+  selectUsageStatistics(selected: unknown[]) {
+    const option = this.usageStatisticsOptions().find((entry) => entry === selected[0]);
+    if (option) this.updateUsageStatistics(option.value);
+  }
 
-    this.#serverSettingsService.setPowerModeProvider(newPowerMode).subscribe();
+  updatePowerMode(selected: unknown[]) {
+    const option = this.powerModeOptions().find((entry) => entry === selected[0]);
+    if (!option || option.value === this.powerModeCtrl()) return;
+
+    this.#serverSettingsService.setPowerModeProvider(option.value === 'default' ? '' : option.value).subscribe({
+      // The service restores the previous value and the HTTP interceptor reports the failure.
+      error: () => {},
+    });
   }
 
   serverSettingsEffect = effect(() => {
@@ -517,8 +608,9 @@ export default class SettingsComponent {
     this.disableTrayIconLogin.set(serverSettings['disable-tray-icon-login'] === 'False' ? false : true);
     this.updateChannel.set(serverSettings['update-channel'] as UpdateChannel);
     this.allowRemoteAccess.set(serverSettings['server-listen-interface'] === 'any');
-    this.allowedHostnames.set(serverSettings['allowed-hostnames']);
+    this.allowedHostnamesForm.hostnames().value.set(serverSettings['allowed-hostnames'] ?? '');
     this.loadedAllowedHostnames.set(serverSettings['allowed-hostnames']);
+    this.postQueueScriptForm.path().value.set(serverSettings['post-queue-processing-script'] ?? '');
     this.consoleControlDisabled.set(serverSettings['disable-console-control'] === 'True' ? true : false);
     this.usageStatistics.set(toUsageStatisticsControlValue(serverSettings['usage-reporter-level']));
 
@@ -531,14 +623,6 @@ export default class SettingsComponent {
     this.powerModeCtrl.set(powerModeValue);
     this.serverTimezone.set(toServerTimezoneControlValue(serverSettings[SERVER_TIMEZONE_KEY]));
   });
-
-  setDarkMode() {
-    this.#layoutState.setDarkMode();
-  }
-
-  setLightMode() {
-    this.#layoutState.setLightMode();
-  }
 
   changeDefaultClientTo(client: 'ngclient' | 'ngax') {
     if (this.defaultClient() === client) return;

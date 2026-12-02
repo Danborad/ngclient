@@ -21,7 +21,9 @@ const initialNotifications = () => [notification(11), notification(22, 'Warning'
 const bell = (page: Page) =>
   page.locator('app-service-hub > button').filter({ has: page.locator('sh-icon', { hasText: /^bell(-ringing)?$/ }) });
 const row = (panel: Locator, id: number) =>
-  panel.locator('app-notification').filter({ hasText: new RegExp(`Notification ${id}\\b`) });
+  panel.locator('app-notification').filter({
+    has: panel.page().getByText(`Notification ${id}`, { exact: true }),
+  });
 const titles = (panel: Locator) => panel.locator('app-notification [ship-alert-title]');
 
 async function openNotifications(page: Page) {
@@ -40,6 +42,25 @@ async function holdDismissals(page: Page) {
   return requests;
 }
 
+test('names the alert and notification controls and exposes their expanded state', async ({
+  authenticatedPage: page,
+}) => {
+  const hub = page.locator('app-service-hub');
+  for (const name of ['Alerts', 'Notifications']) {
+    const button = hub.getByRole('button', { name, exact: true });
+    await expect(button).toHaveAttribute('aria-expanded', 'false');
+    await button.hover();
+    await expect(page.getByRole('tooltip')).toHaveText(name);
+    await page.getByRole('heading', { name: 'My backups' }).hover();
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
+    await button.press('Enter');
+    await expect(button).toHaveAttribute('aria-expanded', 'true');
+    await hub.getByRole('button', { name: `Close ${name.toLowerCase()}` }).press('Enter');
+    await expect(button).toHaveAttribute('aria-expanded', 'false');
+    await expect(button).toBeFocused();
+  }
+});
+
 test('notification updates render severity and dismissal sends the selected ID after the list changes', async ({
   authenticatedPage: page,
   serverApi,
@@ -52,6 +73,9 @@ test('notification updates render severity and dismissal sends the selected ID a
   await expect(row(panel, 11).locator('sh-alert')).toHaveClass(/\bprimary\b/);
   await expect(row(panel, 22).locator('sh-alert')).toHaveClass(/\bwarn\b/);
   await expect(row(panel, 33).locator('sh-alert')).toHaveClass(/\berror\b/);
+  await expect(row(panel, 11).locator('strong')).toHaveCount(0);
+  await expect(row(panel, 22).getByText('Warning', { exact: true })).toBeVisible();
+  await expect(row(panel, 33).getByText('Error', { exact: true })).toBeVisible();
 
   await row(panel, 22).getByRole('button', { name: 'Dismiss', exact: true }).click();
   await expect.poll(() => requests.length).toBe(1);
@@ -112,4 +136,27 @@ test('an open empty list receives pushed notifications and returns to empty when
   await expect(panel.getByText('No more notifications', { exact: true })).toBeVisible();
   await expect(bell(page)).not.toHaveClass(/\berror\b/);
   expect(serverApi.requests.filter((request) => request.method() === 'DELETE')).toHaveLength(0);
+});
+
+test('a restore download notification gets a token for the download and links to the file', async ({
+  authenticatedPage: page,
+  serverApi,
+}) => {
+  const tokens: Route[] = [];
+  await page.route('**/api/v1/auth/issuetoken/*', (route) => {
+    tokens.push(route);
+  });
+  // The file itself is not fetched in the test
+  await page.route('**/api/v1/restore-download/**', (route) => route.abort());
+  serverApi.sendNotifications([{ ...notification(55), Action: 'restore:download:9' }]);
+  const panel = await openNotifications(page);
+
+  await row(panel, 55).getByRole('button', { name: 'Download', exact: true }).click();
+  await expect.poll(() => tokens.length).toBe(1);
+  expect(new URL(tokens[0].request().url()).pathname).toBe('/api/v1/auth/issuetoken/restore-download');
+  await tokens[0].fulfill({ json: { Token: 'one/time+token' } });
+
+  const link = row(panel, 55).getByRole('link', { name: /right click/ });
+  await expect(link).toHaveAttribute('href', /\/api\/v1\/restore-download\/9\?token=one%2Ftime%2Btoken/);
+  await expect(row(panel, 55).getByRole('button', { name: 'Download', exact: true })).toHaveCount(0);
 });

@@ -18,7 +18,7 @@
         [class.loading]="isExporting()"
         [disabled]="
           exportForm().invalid() ||
-          (showCopyPassword() && !copiedPassword()) ||
+          (showCopyPassword() && !passwordCopied()) ||
           (encryptionFieldSignal() && exportForm.repeatPassword().value() !== exportForm.password().value())
         ">
         <sh-icon>export</sh-icon>
@@ -49,6 +49,13 @@
   </sh-toggle>
 
   @if (exportType() === 'file') {
+    @if (hasExportGlobalSettings()) {
+      <p i18n>
+        Global advanced options from server settings are included separately. Choose how to use them when importing.
+        Including passwords also includes passwords from those global options.
+      </p>
+    }
+
     <sh-toggle class="primary raised" i18n>
       Encrypt file
       <input type="checkbox" [formField]="exportForm.encryption" />
@@ -134,7 +141,7 @@
 
         @if (showCopyPassword()) {
           <button shButton type="button" class="small copy" (click)="copyPassword()" i18n>
-            @if (copiedPassword()) {
+            @if (passwordCopied()) {
               <sh-icon class="sh-success">check</sh-icon>
               Copied password
             } @else {

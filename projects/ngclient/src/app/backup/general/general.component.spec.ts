@@ -1,4 +1,5 @@
 import { signal } from '@angular/core';
+import { form } from '@angular/forms/signals';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router } from '@angular/router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -25,12 +26,10 @@ describe('GeneralComponent encryption fields', () => {
   } = {}) => {
     const generalForm = createGeneralForm({
       name: 'Imported backup',
-      description: '',
       encryption,
       password: encryption === NONE_OPTION.Key ? '' : 'secret',
       repeatPassword: encryption === NONE_OPTION.Key ? '' : 'secret',
       compression: '',
-      operationType,
     });
 
     TestBed.configureTestingModule({
@@ -45,18 +44,19 @@ describe('GeneralComponent encryption fields', () => {
         { provide: SysinfoState, useValue: { hasSyncMode: signal(true) } },
         {
           provide: BackupState,
-          useValue: {
+          useFactory: () => ({
             generalForm,
+            descriptionField: form(signal<string | null>('')),
             generalFormSignal: signal(generalForm.getRawValue()),
             encryptionFieldSignal: signal(encryption),
-            operationTypeFieldSignal: signal(operationType),
+            operationType: signal(operationType),
             encryptionOptions: signal([NONE_OPTION, { Key: 'aes', DisplayName: 'AES' }]),
             isNew: signal(isNew),
             isDraft: signal(isDraft),
             shouldAutoSave: signal(false),
             submit: vi.fn(),
             exit: vi.fn(),
-          },
+          }),
         },
       ],
     });
@@ -94,6 +94,14 @@ describe('GeneralComponent encryption fields', () => {
     expect(element.querySelector('sh-select')).toBeNull();
     expect(element.querySelector('#password')).toBeNull();
     expect(element.textContent).toContain('Encrypted backup');
+  });
+
+  it('does not label an existing unencrypted backup as encrypted', () => {
+    const element = createFixture({ encryption: NONE_OPTION.Key });
+
+    expect(element.querySelector('sh-select')).toBeNull();
+    expect(element.textContent).not.toContain('Encrypted backup');
+    expect(element.textContent).toContain('Backup is not encrypted');
   });
 
   it('keeps encryption fields available for a new backup', () => {

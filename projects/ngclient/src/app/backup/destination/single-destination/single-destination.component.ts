@@ -1,21 +1,30 @@
+import { disabled } from '@angular/forms/signals';
 import { KeyboardActionDirective } from '../../../core/directives/keyboard-action.directive';
 import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  Directive,
   effect,
+  ElementRef,
   inject,
   Injector,
   input,
+  linkedSignal,
   model,
+  output,
   signal,
+  untracked,
 } from '@angular/core';
 import { toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { form, FormField } from '@angular/forms/signals';
 import { RouterLink } from '@angular/router';
+import type { FormValueControl } from '@angular/forms/signals';
 import { ShipAlert } from '@ship-ui/core/ship-alert';
 import { ShipButton } from '@ship-ui/core/ship-button';
+import { debounce } from '@angular/forms/signals';
 import { ShipDialogService } from '@ship-ui/core/ship-dialog';
 import { ShipFormField } from '@ship-ui/core/ship-form-field';
 import { ShipIcon } from '@ship-ui/core/ship-icon';
@@ -24,7 +33,6 @@ import { ShipProgressBar } from '@ship-ui/core/ship-progress-bar';
 import { ShipSelect } from '@ship-ui/core/ship-select';
 import { ShipSpinner } from '@ship-ui/core/ship-spinner';
 import { ShipToggle } from '@ship-ui/core/ship-toggle';
-import { ShipToggleCard } from '@ship-ui/core/ship-toggle-card';
 import { ShipTooltip } from '@ship-ui/core/ship-tooltip';
 import { catchError, distinctUntilChanged, finalize, map, merge, of, switchMap, tap } from 'rxjs';
 import { ConfirmDialogComponent } from '../../../core/components/confirm-dialog/confirm-dialog.component';
@@ -33,6 +41,7 @@ import FileTreeComponent from '../../../core/components/file-tree/file-tree.comp
 import { SizeComponent } from '../../../core/components/size/size.component';
 import { TimespanComponent } from '../../../core/components/timespan/timespan.component';
 import { ArgumentType, ICommandLineArgument, RemoteDestinationType } from '../../../core/openapi';
+import { TestDestinationService } from '../../../core/services/test-destination.service';
 import { WebModulesService } from '../../../core/services/webmodules.service';
 import { DestinationConfigState } from '../../../core/states/destinationconfig.state';
 import { SysinfoState } from '../../../core/states/sysinfo.state';
@@ -52,6 +61,37 @@ import {
 } from '../destination.config-utilities';
 import { copyDestinationForm, DestinationEditSession } from '../destination-edit-session';
 import { BrowsePathDialog } from './browse-path-dialog/browse-path-dialog';
+import { NullableTextControl } from '../../general/nullable-text-control';
+
+/** ShipSelect serializes multiple choices into a comma-separated input value. */
+@Directive({
+  selector: 'input[appDestinationFlags]',
+  host: { '(input)': 'updateValue()', '(blur)': 'touch.emit()' },
+})
+export class DestinationFlagsControl implements FormValueControl<string> {
+  #input = inject<ElementRef<HTMLInputElement>>(ElementRef).nativeElement;
+  #writingValue = false;
+  value = model('');
+  touch = output<void>();
+
+  updateValue() {
+    if (!this.#writingValue) untracked(() => this.value.set(this.#input.value));
+  }
+
+  #writeValue = effect(() => {
+    const value = this.value();
+    untracked(() => {
+      if (this.#input.value === value) return;
+      // The select can emit input again while applying a programmatic value.
+      this.#writingValue = true;
+      try {
+        this.#input.value = value;
+      } finally {
+        this.#writingValue = false;
+      }
+    });
+  });
+}
 
 type DestinationConfig = {
   destinationType: string;
@@ -70,6 +110,29 @@ export function isSelectBlankingEvent(event: Event): boolean {
   return !event.isTrusted && (event.target as HTMLInputElement | null)?.value === '';
 }
 
+/** ShipSelect's input setter updates its selection, so write outside template rendering. */
+@Directive({
+  selector: 'input[appDestinationFreeText]',
+  host: { '(input)': 'updateValue($event)', '(blur)': 'touch.emit()' },
+})
+export class DestinationFreeTextControl implements FormValueControl<string> {
+  #input = inject<ElementRef<HTMLInputElement>>(ElementRef).nativeElement;
+  value = model('');
+  touch = output<void>();
+
+  updateValue(event: Event) {
+    if (isSelectBlankingEvent(event)) return;
+    untracked(() => this.value.set(this.#input.value));
+  }
+
+  #writeValue = effect(() => {
+    const value = this.value();
+    untracked(() => {
+      if (this.#input.value !== value) this.#input.value = value;
+    });
+  });
+}
+
 /**
  * Makes a closed free-text select show the value the form holds. When the dropdown closes
  * after the user typed, sh-select keeps the last picked option selected and displays it,
@@ -80,9 +143,18 @@ export function syncFreeTextSelection(select: ShipSelect, getValue: () => unknow
   queueMicrotask(() => select.setSelectedOptionsFromValue((getValue() ?? '').toString()));
 }
 
+/**
+ * True for an SSH destination without an approved host key. The folder listing can only report
+ * the unknown host key as an error, while the connection test asks the user to approve it.
+ */
+export function needsHostKeyApproval(url: string): boolean {
+  return /^ssh:\/\//i.test(url) && !/[?&]ssh-(fingerprint|accept-any-fingerprints)(=|&|$)/i.test(url);
+}
+
 @Component({
   selector: 'app-single-destination',
   imports: [
+    FormField,
     KeyboardActionDirective,
     ReactiveFormsModule,
     FormsModule,
@@ -90,15 +162,17 @@ export function syncFreeTextSelection(select: ShipSelect, getValue: () => unknow
     RouterLink,
 
     FileTreeComponent,
+    NullableTextControl,
     SizeComponent,
     TimespanComponent,
+    DestinationFlagsControl,
     FileDropTextareaComponent,
+    DestinationFreeTextControl,
 
     ShipAlert,
     ShipFormField,
     ShipButton,
     ShipIcon,
-    ShipToggleCard,
     ShipMenu,
     ShipSelect,
     ShipTooltip,
@@ -118,6 +192,7 @@ export class SingleDestinationComponent {
   #remoteControlState = inject(RemoteControlState);
   #webmoduleService = inject(WebModulesService);
   #dialogService = inject(ShipDialogService);
+  #testDestination = inject(TestDestinationService);
   injector = inject(Injector);
   targetUrl = model.required<string | null>();
   useBackupState = input(false);
@@ -149,6 +224,26 @@ export class SingleDestinationComponent {
   advancedFormFieldNames = computed(() => Object.keys(this.destinationForm().advanced ?? {}));
   destinationFormConfig = signal<DestinationConfig | null>(null);
 
+  // Keep unedited provider defaults and URL tokens out of the input model's writes.
+  #destinationTextValues = linkedSignal(() => {
+    const values = this.destinationForm();
+    const config = this.destinationFormConfig();
+    const fields = (group: 'custom' | 'dynamic' | 'advanced') => {
+      // Unknown saved advanced options also get a text editor.
+      const names = new Set([...Object.keys(values[group]), ...(config?.[group] ?? []).map(({ name }) => name)]);
+      return Object.fromEntries([...names].map((name) => [name, String(values[group][name] ?? '')]));
+    };
+
+    return { custom: fields('custom'), dynamic: fields('dynamic'), advanced: fields('advanced') };
+  });
+  destinationTextForm = form(this.#destinationTextValues);
+
+  destinationTextField(group: 'custom' | 'dynamic' | 'advanced', name: string) {
+    // Field-tree lookup itself is untracked. Recheck when the provider adds or removes a field.
+    this.#destinationTextValues();
+    return this.destinationTextForm[group][name];
+  }
+
   showTextArea = signal(false);
   hasV2ListBackendOperations = this.#sysinfo.hasV2ListBackendOperations;
 
@@ -157,6 +252,11 @@ export class SingleDestinationComponent {
   reloadTrigger = signal(false);
   hasAttemptedToLoadBackupIdOptions = signal('');
   loadedBackupIdOptions = signal<string[]>([]);
+
+  #restoreBackupSelection = linkedSignal(() => ({
+    backupId: String(this.destinationForm().dynamic['duplicati-backup-id'] ?? ''),
+  }));
+  restoreBackupForm = form(this.#restoreBackupSelection);
 
   isConnectedToConsole = computed(() => {
     return this.#remoteControlState.state() === 'connected';
@@ -426,6 +526,23 @@ export class SingleDestinationComponent {
     });
   }
 
+  #timeValues = linkedSignal(() => {
+    const values = this.destinationForm();
+    const config = this.destinationFormConfig();
+    const times = (group: keyof DestinationFormValues): Record<string, string> =>
+      Object.fromEntries(
+        (config?.[group] ?? [])
+          .filter(({ type }) => type === 'Timespan' || type === 'DateTime')
+          .map(({ name }) => [name, String(values[group][name] ?? '')])
+      );
+    return { custom: times('custom'), dynamic: times('dynamic'), advanced: times('advanced') };
+  });
+  #timeForm = form(this.#timeValues);
+
+  destinationTimeField(group: keyof DestinationFormValues, name: string) {
+    return this.#timeForm[group][name];
+  }
+
   isTrue(value: any): boolean {
     if (typeof value === 'boolean') {
       return value;
@@ -435,6 +552,27 @@ export class SingleDestinationComponent {
       return lowerValue === 'true' || lowerValue === '1' || lowerValue === 'yes' || lowerValue === 'on';
     }
     return false;
+  }
+
+  #integerValues = linkedSignal(() => {
+    const values = this.destinationForm();
+    const config = this.destinationFormConfig();
+    const integers = (group: keyof DestinationFormValues): Record<string, number | null> =>
+      Object.fromEntries(
+        (config?.[group] ?? [])
+          .filter(({ type }) => type === 'Integer')
+          .map(({ name }) => {
+            const value = values[group][name];
+            const number = value == null || value === '' ? NaN : Number(value);
+            return [name, Number.isFinite(number) ? number : null];
+          })
+      );
+    return { custom: integers('custom'), dynamic: integers('dynamic'), advanced: integers('advanced') };
+  });
+  #integerForm = form(this.#integerValues);
+
+  destinationIntegerField(group: keyof DestinationFormValues, name: string) {
+    return this.#integerForm[group][name];
   }
 
   onKeyDown(
@@ -461,15 +599,44 @@ export class SingleDestinationComponent {
     });
   }
 
+  #multilineValues = linkedSignal(() => {
+    const values = this.destinationForm();
+    const config = this.destinationFormConfig();
+    const multiline = (group: keyof DestinationFormValues): Record<string, string> =>
+      Object.fromEntries(
+        (config?.[group] ?? [])
+          .filter(({ type }) => type === 'FreeText')
+          .map(({ name }) => [name, String(values[group][name] ?? '')])
+      );
+    return { custom: multiline('custom'), dynamic: multiline('dynamic'), advanced: multiline('advanced') };
+  });
+  #multilineForm = form(this.#multilineValues);
+
+  destinationMultilineField(group: keyof DestinationFormValues, name: string) {
+    return this.#multilineForm[group][name];
+  }
+
   pasteUrlPlaceholder = $localize`Pick a server, or paste a URL from your provider`;
+
+  #freeTextValues = linkedSignal(() => {
+    const values = this.destinationForm();
+    const config = this.destinationFormConfig();
+    const fields = (group: keyof DestinationFormValues): Record<string, string> =>
+      Object.fromEntries(
+        (config?.[group] ?? [])
+          .filter((field) => field.type === 'NonValidatedSelectableString')
+          .map(({ name }) => [name, String(values[group][name] ?? '')])
+      );
+    return { custom: fields('custom'), dynamic: fields('dynamic'), advanced: fields('advanced') };
+  });
+  #freeTextForm = form(this.#freeTextValues);
+
+  destinationFreeTextField(group: keyof DestinationFormValues, name: string) {
+    return this.#freeTextForm[group][name];
+  }
 
   onFreeTextSelectClosed(select: ShipSelect, fieldGroup: 'custom' | 'dynamic' | 'advanced', fieldName: string) {
     syncFreeTextSelection(select, () => this.destinationForm()[fieldGroup][fieldName]);
-  }
-
-  onFreeTextInput(fieldGroup: 'custom' | 'dynamic' | 'advanced', fieldName: string, event: Event) {
-    if (isSelectBlankingEvent(event)) return;
-    this.updateFieldValue(fieldGroup, fieldName, (event.target as HTMLInputElement).value);
   }
 
   onFieldPaste(fieldGroup: 'custom' | 'dynamic' | 'advanced', fieldName: string, event: ClipboardEvent) {
@@ -489,10 +656,49 @@ export class SingleDestinationComponent {
     });
   }
 
+  #sizeValues = linkedSignal(() => {
+    const values = this.destinationForm();
+    const config = this.destinationFormConfig();
+    const sizes = (group: keyof DestinationFormValues): Record<string, string> =>
+      Object.fromEntries(
+        (config?.[group] ?? [])
+          .filter((field) => field.type === 'Size')
+          .map(({ name }) => [name, String(values[group][name] ?? '')])
+      );
+    return { custom: sizes('custom'), dynamic: sizes('dynamic'), advanced: sizes('advanced') };
+  });
+  #sizeForm = form(this.#sizeValues);
+
+  destinationSizeField(group: keyof DestinationFormValues, name: string) {
+    return this.#sizeForm[group][name];
+  }
+
   removeAdvancedOption(fieldName: string) {
     this.#updateDestinationForm((form) => {
       delete form.advanced[fieldName];
     });
+  }
+
+  #choiceValues = linkedSignal(() => {
+    const values = this.destinationForm();
+    const config = this.destinationFormConfig();
+    const choices = (group: keyof DestinationFormValues): Record<string, string> =>
+      Object.fromEntries(
+        (config?.[group] ?? [])
+          .filter((field) => field.type === 'Enumeration')
+          .map(({ name }) => [name, String(values[group][name] ?? '')])
+      );
+    return { custom: choices('custom'), dynamic: choices('dynamic'), advanced: choices('advanced') };
+  });
+  #choiceForm = form(this.#choiceValues);
+
+  destinationChoiceField(group: keyof DestinationFormValues, name: string) {
+    if (!Object.hasOwn(this.#choiceValues()[group], name)) return undefined;
+    return this.#choiceForm[group][name];
+  }
+
+  hasChoice(options: { value?: string | null }[], value: string | null | undefined) {
+    return options.some((option) => (option.value ?? '') === (value ?? ''));
   }
 
   mapOptions(item: FormView): { key: string; value: string | null | undefined }[] | null | undefined {
@@ -503,6 +709,23 @@ export class SingleDestinationComponent {
     if (options) return options.map((x) => ({ key: x, value: x }));
 
     return null;
+  }
+
+  #booleanValues = linkedSignal(() => {
+    const values = this.destinationForm();
+    const config = this.destinationFormConfig();
+    const booleans = (group: keyof DestinationFormValues): Record<string, boolean> =>
+      Object.fromEntries(
+        (config?.[group] ?? [])
+          .filter(({ type }) => type === 'Boolean')
+          .map(({ name }) => [name, this.isTrue(values[group][name])])
+      );
+    return { custom: booleans('custom'), dynamic: booleans('dynamic'), advanced: booleans('advanced') };
+  });
+  #booleanForm = form(this.#booleanValues);
+
+  destinationBooleanField(group: keyof DestinationFormValues, name: string) {
+    return this.#booleanForm[group][name];
   }
 
   mapOptionsWithFreeText(
@@ -522,7 +745,41 @@ export class SingleDestinationComponent {
     return options;
   }
 
+  #flagValues = linkedSignal(() => {
+    const values = this.destinationForm();
+    const config = this.destinationFormConfig();
+    const flags = (group: keyof DestinationFormValues): Record<string, string> =>
+      Object.fromEntries(
+        (config?.[group] ?? [])
+          .filter((field) => field.type === 'Flags')
+          .map(({ name }) => [name, String(values[group][name] ?? '')])
+      );
+    return { custom: flags('custom'), dynamic: flags('dynamic'), advanced: flags('advanced') };
+  });
+  #flagsForm = form(this.#flagValues);
+
+  destinationFlagsField(group: keyof DestinationFormValues, name: string) {
+    return this.#flagsForm[group][name];
+  }
+
   #oauthInProgress = signal(false);
+
+  #pathValues = linkedSignal(() => {
+    const values = this.destinationForm();
+    const config = this.destinationFormConfig();
+    const paths = (group: keyof DestinationFormValues): Record<string, string | null> =>
+      Object.fromEntries(
+        (config?.[group] ?? [])
+          .filter(({ type }) => type === 'FileTree')
+          .map(({ name }) => [name, String(values[group][name] ?? '')])
+      );
+    return { custom: paths('custom'), dynamic: paths('dynamic'), advanced: paths('advanced') };
+  });
+  #pathForm = form(this.#pathValues);
+
+  destinationPathField(group: keyof DestinationFormValues, name: string) {
+    return this.#pathForm[group][name];
+  }
 
   #resolveBackupId() {
     return this.useBackupState() ? this.#backupState.backupId() : this.backupId();
@@ -533,6 +790,75 @@ export class SingleDestinationComponent {
   }
 
   browse(fieldGroup: 'custom' | 'dynamic' | 'advanced', fieldName: string, newValue: any) {
+    const url = this.targetUrl();
+    if (!url || !needsHostKeyApproval(url)) {
+      this.#openBrowseDialog(fieldGroup, fieldName);
+      return;
+    }
+
+    this.#approveHostKey(url).subscribe((approvedUrl) => {
+      if (approvedUrl === null || this.targetUrl() !== url) return;
+
+      if (approvedUrl !== url) {
+        // Load the approved URL now, so the picked folder is added to it rather than to the old one
+        this.destinationForm.set(this.#editSession.load(approvedUrl));
+        this.canEditFields.set(this.#editSession.canEdit);
+        this.targetUrl.set(approvedUrl);
+      }
+
+      this.#openBrowseDialog(fieldGroup, fieldName);
+    });
+  }
+
+  /**
+   * Tests the destination without dialogs, and asks to approve the host key only when the test reports one.
+   * Emits the URL to browse, with the approved host key, or null when the key was not approved.
+   */
+  #approveHostKey(url: string) {
+    const test = (suppressErrorDialogs: boolean) =>
+      this.#testDestination.testDestination(
+        url,
+        this.#resolveBackupId(),
+        this.#resolveConnectionStringId(),
+        this.sourcePrefix(),
+        0,
+        this.remoteType(),
+        suppressErrorDialogs,
+        'error',
+        true
+      );
+
+    return test(true).pipe(
+      switchMap((res) =>
+        res.action !== 'approve-host-key'
+          ? of(url)
+          : test(false).pipe(
+              map((approval) =>
+                approval.action === 'approve-host-key' && approval.suggestedUrl ? approval.suggestedUrl : null
+              )
+            )
+      )
+    );
+  }
+
+  #folderValues = linkedSignal(() => {
+    const values = this.destinationForm();
+    const config = this.destinationFormConfig();
+    const folders = (group: keyof DestinationFormValues): Record<string, string | null> =>
+      Object.fromEntries(
+        (config?.[group] ?? [])
+          .filter(({ type }) => type === 'FolderTree')
+          .map(({ name }) => [name, String(values[group][name] ?? '')])
+      );
+    return { custom: folders('custom'), dynamic: folders('dynamic'), advanced: folders('advanced') };
+  });
+  #folderForm = form(this.#folderValues);
+
+  destinationFolderField(group: keyof DestinationFormValues, name: string) {
+    return this.#folderForm[group][name];
+  }
+
+  #openBrowseDialog(fieldGroup: 'custom' | 'dynamic' | 'advanced', fieldName: string) {
     const dialogRef = this.#dialogService.open(BrowsePathDialog, {
       maxWidth: '700px',
       maxHeight: '80vh',
@@ -560,6 +886,23 @@ export class SingleDestinationComponent {
         form[fieldGroup][fieldName] = fullPath;
       });
     });
+  }
+
+  #passwordValues = linkedSignal(() => {
+    const values = this.destinationForm();
+    const config = this.destinationFormConfig();
+    const passwords = (group: keyof DestinationFormValues): Record<string, string> =>
+      Object.fromEntries(
+        (config?.[group] ?? [])
+          .filter(({ type }) => type === 'Password')
+          .map(({ name }) => [name, String(values[group][name] ?? '')])
+      );
+    return { custom: passwords('custom'), dynamic: passwords('dynamic'), advanced: passwords('advanced') };
+  });
+  #passwordForm = form(this.#passwordValues);
+
+  destinationPasswordField(group: keyof DestinationFormValues, name: string) {
+    return this.#passwordForm[group][name];
   }
 
   oauthStartTokenCreation(
@@ -633,8 +976,13 @@ export class SingleDestinationComponent {
       .join('\n');
   });
 
-  updateSettingsFromText(newValue: any) {
-    if (typeof newValue !== 'string') return;
+  #settingsTextDraft = linkedSignal(() => ({ text: this.settingsAsText() }));
+  settingsTextForm = form(this.#settingsTextDraft, (fields) => {
+    debounce(fields.text, 'blur');
+  });
+
+  updateSettingsFromText(newValue: string) {
+    if (newValue === this.settingsAsText()) return;
 
     const newSettings = parseKeyValueTextToObject(newValue);
     this.#updateDestinationForm((form) => {
@@ -642,21 +990,28 @@ export class SingleDestinationComponent {
     });
   }
 
-  getIsDisabled(formFieldId: string): boolean {
-    const inputElement = document.getElementById(formFieldId) as HTMLInputElement | null;
-    return inputElement?.disabled ?? true;
-  }
-
-  toggleDisabled(formFieldId: string) {
-    const inputElement = document.getElementById(formFieldId) as HTMLInputElement | null;
-    if (inputElement) {
-      inputElement.disabled = !inputElement.disabled;
-    }
-  }
+  #showStorageIdEditor = computed(
+    () =>
+      this.destinationFormConfig()?.destinationType === 'duplicati' &&
+      !this.isRestoreFlow() &&
+      !!(this.hasManualStorageOptions() || (this.isConnectedToConsole() && this.hasStorageApiKey()))
+  );
+  storageIdEditable = linkedSignal({ source: this.#showStorageIdEditor, computation: () => false });
+  #storageIdValues = linkedSignal(() => ({
+    backupId: String(this.destinationForm().dynamic['duplicati-backup-id'] ?? ''),
+  }));
+  storageIdForm = form(this.#storageIdValues, (fields) => {
+    disabled(fields.backupId, () => !this.storageIdEditable());
+  });
 
   openConsole() {
     this.#remoteControlState.openConsole();
   }
+
+  #filenAuthValues = linkedSignal(() => ({
+    code: String(this.destinationForm().dynamic['two-factor-code'] ?? ''),
+  }));
+  filenAuthForm = form(this.#filenAuthValues);
 
   #performFilenAuth(url: string) {
     const backupId = this.#resolveBackupId();

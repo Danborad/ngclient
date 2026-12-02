@@ -140,6 +140,53 @@ describe('file tree keyboard navigation', () => {
     expect(fixture.nativeElement.querySelector('sh-alert').textContent).toContain(message);
   });
 
+  it('shows a junction target without using it as the selected path', () => {
+    const { component } = setup(
+      { resolvePaths: true },
+      {
+        '/': [
+          { id: '/Link/', text: 'Link', cls: 'folder', symlink: true, resolvedpath: null, symlinkTarget: '/Target/' },
+          {
+            id: '%HOME%/Cookies/',
+            text: 'Cookies',
+            cls: 'folder',
+            symlink: true,
+            resolvedpath: '/home/user/Cookies/',
+            symlinkTarget: '/Target/',
+          },
+        ],
+      }
+    );
+    for (const [label, path] of [
+      ['Link', '/Link/'],
+      ['Cookies', '/home/user/Cookies/'],
+    ]) {
+      const link = row(label + ' (Symbolic link)');
+      expect(link.querySelector('.icon')?.getAttribute('title')).toBe('Link target: /Target/');
+      expect(link.getAttribute('aria-description')).toBe('Link target: /Target/');
+      press(link, 'Enter');
+      expect(component.currentPathArray()).toContain(path);
+      expect(component.currentPathResolved()).not.toContain('/Target/');
+      press(link, 'Enter');
+    }
+  });
+
+  it.each([null, undefined])('keeps the existing badge for a link with target %s', (symlinkTarget) => {
+    const { component } = setup(
+      { resolvePaths: true },
+      {
+        '/': [
+          { id: '/Link/', text: 'Link', cls: 'folder', symlink: true, symlinkTarget, resolvedpath: '/LegacyTarget/' },
+        ],
+      }
+    );
+    const link = row('Link (Symbolic link)');
+    expect(link.querySelector('.icon')?.getAttribute('title')).toBe('Symbolic link');
+    expect(link.hasAttribute('aria-description')).toBe(false);
+    press(link, 'Enter');
+    expect(component.currentPath()).toBe('/LegacyTarget/');
+  });
+
   it('has one Tab entry, hierarchical roles and a name for each node', () => {
     setup();
     const tree = fixture.nativeElement.querySelector('[role=tree]');
@@ -184,6 +231,33 @@ describe('file tree keyboard navigation', () => {
       query: { showHidden: true, onlyFolders: false },
       body: { path: '/Documents/' },
     });
+  });
+
+  it('reopens a previously loaded folder and returns focus to its child', () => {
+    const { component, list } = setup();
+    press(row('Documents'), 'ArrowRight');
+    press(row('Documents'), 'ArrowLeft');
+    expect(row('Documents').getAttribute('aria-expanded')).toBe('false');
+    press(row('Documents'), 'ArrowRight');
+    expect(row('Documents').getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(row('Documents'));
+    press(row('Documents'), 'ArrowRight');
+    expect(document.activeElement).toBe(row('notes.txt'));
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(component.currentPath()).toBe('');
+  });
+
+  it('reopens an empty folder without repeatedly loading it while already expanded', () => {
+    const { list } = setup({}, { '/Documents/': [] });
+    press(row('Documents'), 'ArrowRight');
+    expect(row('Documents').getAttribute('aria-expanded')).toBe('true');
+    press(row('Documents'), 'ArrowRight');
+    expect(list).toHaveBeenCalledTimes(2);
+    press(row('Documents'), 'ArrowLeft');
+    press(row('Documents'), 'ArrowRight');
+    expect(row('Documents').getAttribute('aria-expanded')).toBe('true');
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(document.activeElement).toBe(row('Documents'));
   });
 
   it('toggles selection with Space and Enter while focus remains independent', () => {

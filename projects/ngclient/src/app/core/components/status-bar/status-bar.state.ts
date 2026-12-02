@@ -1,6 +1,7 @@
-import { computed, effect, inject, Injectable, signal } from '@angular/core';
+import { formatNumber } from '@angular/common';
+import { computed, DestroyRef, effect, inject, Injectable, LOCALE_ID, signal } from '@angular/core';
 import { ShipDialogService } from '@ship-ui/core/ship-dialog';
-import { defer, finalize, map, of, switchMap } from 'rxjs';
+import { defer, EMPTY, finalize, map, of, Subscription, switchMap } from 'rxjs';
 import { resolveStatusText, STATUS_STATES } from '../../constants/status-states.constant';
 import {
   DuplicatiServer,
@@ -32,7 +33,9 @@ export type StatusWithContent = Status & {
   providedIn: 'root',
 })
 export class StatusBarState {
+  #destroyRef = inject(DestroyRef);
   #bytesPipe = inject(BytesPipe);
+  #locale = inject(LOCALE_ID);
   #dupServer = inject(DuplicatiServer);
   #backupState = inject(BackupsState);
   #serverState = inject(ServerStateService);
@@ -77,24 +80,29 @@ export class StatusBarState {
   connectionStatus = this.#serverState.connectionStatus;
   pollingInterval: number | undefined;
   #activeTaskId: number | null = null;
+  #progressRequest: Subscription | null = null;
+
+  constructor() {
+    this.#destroyRef.onDestroy(() => this.stopPollingProgress());
+  }
 
   #serverStateEffect = effect(() => {
     const serverState = this.#serverState.serverState();
     if (!serverState?.ActiveTask) this.#backupState.getBackups(true);
 
-    if (this.hasProgressOnWebsocket()) {
-      this.#serverState.subscribe('progress');
-      this.#serverState.subscribe('taskqueue');
-    }
-
     // A new task must not show the previous task's final state while its first progress fetch is pending
     const activeTaskId = serverState?.ActiveTask?.Item1 ?? null;
     if (activeTaskId !== this.#activeTaskId) {
+      this.#cancelProgressRequest();
       this.#activeTaskId = activeTaskId;
       if (activeTaskId !== null) this.#statusData.set(null);
     }
 
-    if (serverState?.ActiveTask && this.pollingInterval === undefined) {
+    if (this.hasProgressOnWebsocket()) {
+      this.stopPollingProgress();
+      this.#serverState.subscribe('progress');
+      this.#serverState.subscribe('taskqueue');
+    } else if (serverState?.ActiveTask && this.pollingInterval === undefined) {
       this.startPollingProgress();
     } else if (!serverState?.ActiveTask) {
       this.stopPollingProgress();
@@ -115,6 +123,8 @@ export class StatusBarState {
   }
 
   startPollingProgress() {
+    if (this.#destroyRef.destroyed || this.pollingInterval !== undefined) return;
+
     // If the server pushes progress updates via WebSocket, we don't need to poll
     if (this.hasProgressOnWebsocket()) {
       this.#serverState.subscribe('progress');
@@ -126,11 +136,17 @@ export class StatusBarState {
   }
 
   stopPollingProgress() {
-    if (this.pollingInterval === undefined) return;
-
     // The handle is reset so the next active task starts polling again
-    clearInterval(this.pollingInterval);
+    if (this.pollingInterval !== undefined) clearInterval(this.pollingInterval);
     this.pollingInterval = undefined;
+    this.#cancelProgressRequest();
+  }
+
+  #cancelProgressRequest() {
+    const request = this.#progressRequest;
+    this.#progressRequest = null;
+    request?.unsubscribe();
+    this.#isFetching.set(false);
   }
 
   fetchProgressState() {
@@ -169,32 +185,53 @@ export class StatusBarState {
   }
 
   #getProgressState() {
-    this.#isFetching.set(true);
-    defer(() => this.#dupServer.getApiV1Progressstate())
-      .pipe(
-        switchMap((x) => {
-          const taskId = x.TaskID ?? null;
-          if (taskId === null) return of(x);
+    if (this.#destroyRef.destroyed || this.#progressRequest) return;
 
-          return defer(() => this.#dupServer.getApiV1TaskByTaskid({ path: { taskid: taskId } })).pipe(
-            map((res) => ({ ...x, task: res ?? null }))
-          );
-        }),
-        finalize(() => this.#isFetching.set(false))
-      )
-      .subscribe({
-        next: (res) => {
-          this.#onProgressStateFetched(res);
-          if (this.serverState()?.ActiveTask == null) {
-            this.stopPollingProgress();
-          }
-        },
-        error: (err) => {
-          if (err.status === 404) {
-            this.stopPollingProgress();
-          }
-        },
-      });
+    const request = new Subscription();
+    this.#progressRequest = request;
+    const expectedTaskId = this.#serverState.serverState()?.ActiveTask?.Item1 ?? null;
+    const usedWebsocket = this.hasProgressOnWebsocket();
+    const isCurrent = () =>
+      this.#progressRequest === request &&
+      (this.#serverState.serverState()?.ActiveTask?.Item1 ?? null) === expectedTaskId &&
+      this.hasProgressOnWebsocket() === usedWebsocket;
+    this.#isFetching.set(true);
+    request.add(
+      defer(() => this.#dupServer.getApiV1Progressstate())
+        .pipe(
+          switchMap((x) => {
+            if (!isCurrent()) return EMPTY;
+            const taskId = x.TaskID ?? null;
+            if (expectedTaskId !== null && taskId !== null && taskId !== expectedTaskId) return EMPTY;
+            if (taskId === null) return of(x);
+
+            return defer(() => this.#dupServer.getApiV1TaskByTaskid({ path: { taskid: taskId } })).pipe(
+              map((res) => ({ ...x, task: res ?? null }))
+            );
+          }),
+          finalize(() => {
+            if (this.#progressRequest !== request) return;
+            this.#progressRequest = null;
+            request.unsubscribe();
+            this.#isFetching.set(false);
+          })
+        )
+        .subscribe({
+          next: (res) => {
+            if (!isCurrent()) return;
+            this.#onProgressStateFetched(res);
+            if (this.serverState()?.ActiveTask == null) {
+              this.stopPollingProgress();
+            }
+          },
+          error: (err) => {
+            if (!isCurrent()) return;
+            if (err.status === 404) {
+              this.stopPollingProgress();
+            }
+          },
+        })
+    );
   }
 
   #onProgressStateFetched(status: Status) {
@@ -247,7 +284,9 @@ export class StatusBarState {
       ) {
         pg = 0.9;
       } else if (status.Phase === 'Backup_Delete' || status.Phase === 'Backup_Compact') {
-        pg = 0.95;
+        // A server that reports compact progress puts it between 0.95 and 0.98
+        const reported = status.OverallProgress ?? 0;
+        pg = Number.isFinite(reported) ? Math.min(0.98, Math.max(0.95, reported)) : 0.95;
       } else if (status.Phase === 'Backup_VerificationUpload' || status.Phase === 'Backup_PostBackupVerify') {
         pg = 0.98;
       } else if (status.Phase === 'Backup_Complete' || status.Phase === 'Sync_Complete') {
@@ -272,21 +311,9 @@ export class StatusBarState {
   }
 
   #constructFileStatus(status: Status): string {
-    const fileOffset =
-      (['Backup_WaitForUpload', 'Backup_ProcessingFiles', 'Sync_WaitForUpload', 'Sync_ProcessingFiles'].includes(
-        status.Phase!
-      )
-        ? status?.BackendFileProgress
-        : status.CurrentFileoffset) ?? 0;
-
-    const fileSize =
-      (['Backup_WaitForUpload', 'Backup_ProcessingFiles', 'Sync_WaitForUpload', 'Sync_ProcessingFiles'].includes(
-        status.Phase!
-      )
-        ? status?.BackendFileSize
-        : status.CurrentFilesize) ?? 0;
-
     if (!status.CurrentFilename) return '';
+    const fileOffset = status.CurrentFileoffset ?? 0;
+    const fileSize = status.CurrentFilesize ?? 0;
     const fileName =
       status.CurrentFilename.length > 42 ? '...' + status.CurrentFilename.slice(-42) : status.CurrentFilename;
 
@@ -299,7 +326,11 @@ export class StatusBarState {
   }
 
   #constructFileCountProgress(status: Status): string {
-    return $localize`Files processed ${status.ProcessedFileCount}/${status.TotalFileCount}`;
+    return $localize`Files processed ${this.#formatCount(status.ProcessedFileCount)}/${this.#formatCount(status.TotalFileCount)}`;
+  }
+
+  #formatCount(count: number | null | undefined): string {
+    return count == null || !Number.isFinite(count) ? `${count}` : formatNumber(count, this.#locale, '1.0-0');
   }
 
   #constructStatusText(status: Status): string {
@@ -319,7 +350,7 @@ export class StatusBarState {
         status.Phase === 'Sync_CountingFiles'
       ) {
         if (status.StillCounting || status.Phase === 'Sync_CountingFiles') {
-          text = `Counting (${status.TotalFileCount} files found, ${this.#bytesPipe.transform(status.TotalFileSize)})`;
+          text = `Counting (${this.#formatCount(status.TotalFileCount)} files found, ${this.#bytesPipe.transform(status.TotalFileSize)})`;
         } else {
           const unaccountedbytes = status.CurrentFilecomplete ? 0 : status.CurrentFileoffset;
           const filesleft = Math.max(0, status.TotalFileCount! - status.ProcessedFileCount!);
@@ -336,7 +367,8 @@ export class StatusBarState {
             // which is what the status page shows.
             if (hasTransfers || (status.BackendIsBlocking ?? false)) text = `Completing upload ${speedTxt}`;
           } else if (status.BackendIsBlocking ?? false) text = `Waiting for transfers ${speedTxt}`;
-          else text = `${restoringText}${filesleft} files (${this.#bytesPipe.transform(sizeleft)}) to go ${speedTxt}`;
+          else
+            text = `${restoringText}${this.#formatCount(filesleft)} files (${this.#bytesPipe.transform(sizeleft)}) to go ${speedTxt}`;
         }
       } else if (status.Phase === 'Backup_WaitForUpload' || status.Phase === 'Sync_WaitForUpload') {
         const speedTxt = this.#constructSpeedText(status);
@@ -349,7 +381,7 @@ export class StatusBarState {
           const filesleft = Math.max(0, status.TotalFileCount! - status.ProcessedFileCount!);
           const sizeleft = Math.max(0, status.TotalFileSize! - status.ProcessedFileSize!);
           const speedTxt = this.#constructSpeedText(status);
-          text = `Synchronizing secondary destination${destLabel}: ${filesleft} files (${this.#bytesPipe.transform(sizeleft)}) to go ${speedTxt}`;
+          text = `Synchronizing secondary destination${destLabel}: ${this.#formatCount(filesleft)} files (${this.#bytesPipe.transform(sizeleft)}) to go ${speedTxt}`;
         } else if (destLabel) {
           text = `${STATUS_STATES[status.Phase]}`.replace('…', `${destLabel} …`);
         }

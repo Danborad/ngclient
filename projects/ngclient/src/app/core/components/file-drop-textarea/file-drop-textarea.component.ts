@@ -1,5 +1,15 @@
-import { ChangeDetectionStrategy, Component, effect, ElementRef, input, signal, viewChild } from '@angular/core';
-import { ControlValueAccessor, FormsModule, NG_VALUE_ACCESSOR } from '@angular/forms';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  effect,
+  ElementRef,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
+import { disabled, form, FormField } from '@angular/forms/signals';
 import { ShipButton } from '@ship-ui/core/ship-button';
 import { ShipIcon } from '@ship-ui/core/ship-icon';
 
@@ -8,7 +18,7 @@ import { ShipIcon } from '@ship-ui/core/ship-icon';
   templateUrl: './file-drop-textarea.component.html',
   styleUrls: ['./file-drop-textarea.component.scss'],
   standalone: true,
-  imports: [FormsModule, ShipIcon, ShipButton],
+  imports: [FormField, ShipIcon, ShipButton],
   changeDetection: ChangeDetectionStrategy.OnPush,
   providers: [
     {
@@ -20,8 +30,10 @@ import { ShipIcon } from '@ship-ui/core/ship-icon';
 })
 export class FileDropTextareaComponent implements ControlValueAccessor {
   customId = input<string>();
-  content = signal('');
   readonly = signal(false);
+  textForm = form(signal({ content: '' }), (fields) => disabled(fields.content, () => this.readonly()));
+  content = this.textForm.content().value;
+  contentEdit = output<string>();
   placeholder = input<string | null>($localize`Drop a file here or use the browse button`);
 
   fileInputRef = viewChild<ElementRef<HTMLInputElement>>('fileInput');
@@ -49,7 +61,7 @@ export class FileDropTextareaComponent implements ControlValueAccessor {
     const reader = new FileReader();
     reader.onload = () => {
       if (this.readonly()) return;
-      this.content.set(reader.result as string);
+      this.updateContent(reader.result as string);
     };
     reader.readAsText(file);
   }
@@ -58,6 +70,11 @@ export class FileDropTextareaComponent implements ControlValueAccessor {
     if (this.readonly()) return false;
     this.fileInputRef()?.nativeElement.click();
     return false;
+  }
+
+  updateContent(value: string) {
+    this.content.set(value);
+    this.contentEdit.emit(value);
   }
 
   private onChange: (value: string) => void = () => {};

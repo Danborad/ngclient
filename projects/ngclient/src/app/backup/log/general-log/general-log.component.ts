@@ -10,6 +10,7 @@ import {
   signal,
 } from '@angular/core';
 import { rxResource } from '@angular/core/rxjs-interop';
+import { Router } from '@angular/router';
 import { ShipButton } from '@ship-ui/core/ship-button';
 import { ShipDivider } from '@ship-ui/core/ship-divider';
 import { ShipIcon } from '@ship-ui/core/ship-icon';
@@ -17,7 +18,8 @@ import { ShipProgressBar } from '@ship-ui/core/ship-progress-bar';
 import { ShipToggleCard } from '@ship-ui/core/ship-toggle-card';
 import { ShipTooltip } from '@ship-ui/core/ship-tooltip';
 import { defer, finalize, map, switchMap } from 'rxjs';
-import { DuplicatiServer, SettingDto, SettingInputDto } from '../../../core/openapi';
+import { downloadJson, logFileName } from '../../../core/functions/download-json';
+import { DuplicatiServer, IListResultFileset, SettingDto, SettingInputDto } from '../../../core/openapi';
 import { BytesPipe } from '../../../core/pipes/byte.pipe';
 import { DurationFormatPipe } from '../../../core/pipes/duration.pipe';
 import { BackupsState } from '../../../core/states/backups.state';
@@ -83,6 +85,8 @@ type LogEntryEvaluated = {
   exception: unknown;
   // The Warnings and Errors of data, of the restore test and of each secondary destination, split into time, level, tag and message
   logLines?: ParsedLogLines & { sync: ParsedLogLines[]; restoreTest?: ParsedLogLines };
+  // The row exactly as the server returned it, written to the downloaded file
+  raw: LogEntry;
 };
 
 type LogPagination = {
@@ -90,6 +94,36 @@ type LogPagination = {
   pagesize: number;
   previousOffsets: Array<number | undefined>;
 };
+
+// The version a backup creates is stamped when its database operation starts, which can be a little
+// before the result's BeginTime; a version clearly outside the run was made by another backup
+const VERSION_MATCH_SLACK_MS = 60_000;
+
+/**
+ * Finds the version number (0 is the newest) of the version a backup run created, by its time.
+ * Returns null when no version falls within the run, for example because nothing changed and the
+ * version was not kept, or because the version has since been deleted.
+ */
+export function findBackupVersion(
+  filesets: IListResultFileset[],
+  beginTime: string | undefined,
+  endTime: string | undefined
+): number | null {
+  const begin = Date.parse(beginTime ?? '');
+  if (Number.isNaN(begin)) return null;
+  const parsedEnd = Date.parse(endTime ?? '');
+  const end = Number.isNaN(parsedEnd) ? begin : parsedEnd;
+
+  let match: { version: number; distance: number } | null = null;
+  for (const fileset of filesets) {
+    const time = Date.parse(fileset.Time ?? '');
+    if (fileset.Version == null || Number.isNaN(time)) continue;
+    if (time < begin - VERSION_MATCH_SLACK_MS || time > end + VERSION_MATCH_SLACK_MS) continue;
+    const distance = Math.abs(time - begin);
+    if (match === null || distance < match.distance) match = { version: fileset.Version, distance };
+  }
+  return match?.version ?? null;
+}
 
 function parseLogLines(result: { Messages?: string[] | null; Warnings?: string[] | null; Errors?: string[] | null }) {
   return {
@@ -120,6 +154,7 @@ function parseLogLines(result: { Messages?: string[] | null; Warnings?: string[]
 })
 export class GeneralLogComponent {
   #dupServer = inject(DuplicatiServer);
+  #router = inject(Router);
   #backupsState = inject(BackupsState);
   #sizePipe = new BytesPipe();
   #durationPipe = new DurationFormatPipe();
@@ -151,6 +186,13 @@ export class GeneralLogComponent {
         .map((id: string) => id.trim())
         .filter(Boolean)
     );
+  });
+
+  // Log entry whose comparison with the previous version is being looked up, and why one could not be shown
+  comparingEntry = signal<number | null>(null);
+  compareMessage = linkedSignal({
+    source: this.pagination,
+    computation: (): { id: number; text: string } | null => null,
   });
 
   openEntry = linkedSignal({ source: this.pagination, computation: (): number | null => null });
@@ -194,6 +236,7 @@ export class GeneralLogComponent {
               },
               rawMessage: data === undefined ? y.Message : undefined,
               exception: JSON.stringify(y.Exception) === '{}' ? null : y.Exception,
+              raw: y,
             };
           });
         })
@@ -221,6 +264,15 @@ export class GeneralLogComponent {
       offset,
       previousOffsets: [...page.previousOffsets, page.offset],
     }));
+  }
+
+  /** Saves the entries of the page shown, as the server returned them, to a JSON file */
+  downloadLog() {
+    if (!this.resource.hasValue()) return;
+    downloadJson(
+      this.resource.value().map((x) => x.raw),
+      logFileName('job-log', this.backupId())
+    );
   }
 
   loadNewer() {
@@ -290,6 +342,71 @@ export class GeneralLogComponent {
     if (status === 'Fatal' || status === 'Error') return 'error';
     if (status === 'Warning') return 'warn';
     return item.data ? '' : 'unknown';
+  }
+
+  canCompareWithPreviousVersion(item: LogEntryEvaluated): boolean {
+    const data = item.data;
+    if (data?.MainOperation !== 'Backup' || data.ParsedResult === 'Fatal') return false;
+
+    // A run that changed nothing creates no version, as the server counts the same changes to decide.
+    // Results without the counts are left to the lookup of the version
+    if (data.AddedFiles == null) return true;
+    const changes = [
+      data.AddedFiles,
+      data.ModifiedFiles,
+      data.DeletedFiles,
+      data.AddedFolders,
+      data.ModifiedFolders,
+      data.DeletedFolders,
+      data.AddedSymlinks,
+      data.ModifiedSymlinks,
+      data.DeletedSymlinks,
+    ];
+    return changes.some((x) => (x ?? 0) > 0);
+  }
+
+  // Opens the comparison of the version this backup created with the one before it,
+  // or with the one after it when it is the oldest (duplicati#4678)
+  compareWithPreviousVersion(item: LogEntryEvaluated) {
+    const backupId = this.backupId();
+    if (!backupId || this.comparingEntry() !== null) return;
+
+    this.comparingEntry.set(item.id);
+    this.compareMessage.set(null);
+
+    defer(() => this.#dupServer.getApiV1BackupByIdFilesets({ path: { id: backupId } }))
+      .pipe(finalize(() => this.comparingEntry.set(null)))
+      .subscribe({
+        next: (filesets) => {
+          if (filesets.length < 2) {
+            this.compareMessage.set({
+              id: item.id,
+              text: $localize`This backup has only one version, so there is nothing to compare with.`,
+            });
+            return;
+          }
+          const version = findBackupVersion(filesets, item.data?.BeginTime, item.data?.EndTime);
+          if (version === null) {
+            this.compareMessage.set({
+              id: item.id,
+              text: $localize`The version this backup run created no longer exists, so there is nothing to compare.`,
+            });
+            return;
+          }
+          // The oldest version has none before it, so it is compared with the one after it instead
+          const hasEarlier = filesets.some((x) => x.Version === version + 1);
+          if (!hasEarlier && !filesets.some((x) => x.Version === version - 1)) {
+            this.compareMessage.set({ id: item.id, text: $localize`There is no other version to compare with.` });
+            return;
+          }
+          this.#router.navigate(['backup', backupId, 'compare'], {
+            queryParams: hasEarlier ? { base: version + 1, target: version } : { base: version, target: version - 1 },
+          });
+        },
+        error: () => {
+          this.compareMessage.set({ id: item.id, text: $localize`Could not load the backup versions.` });
+        },
+      });
   }
 
   toggleOpenEntry(item: LogEntryEvaluated) {
@@ -414,6 +531,8 @@ export class GeneralLogComponent {
                 Tags: backup.Backup?.Tags ?? [],
                 TargetURL: backup.Backup?.TargetURL,
                 ConnectionStringID: backup.Backup?.ConnectionStringID,
+                OperationType: backup.Backup?.OperationType,
+                Enabled: backup.Backup?.Enabled,
                 Sources: backup.Backup?.Sources ?? [],
                 Settings: updatedSettings,
                 Filters: backup.Backup?.Filters?.map((f) => ({
@@ -463,6 +582,14 @@ export class GeneralLogComponent {
     setTimeout(() => {
       this.copied.set(null);
     }, 2000);
+  }
+
+  /** The whole entry as text: the complete result, or the plain message with its exception */
+  entryReport(item: LogEntryEvaluated): string {
+    if (item.data !== undefined) return this.stringify(item.data);
+
+    const message = item.rawMessage ?? '';
+    return item.exception ? `${message}\n\n${this.formatException(item.exception)}` : message;
   }
 
   formatException(exception: unknown): string {

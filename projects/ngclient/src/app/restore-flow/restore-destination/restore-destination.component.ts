@@ -19,6 +19,7 @@ import { ShipIcon } from '@ship-ui/core/ship-icon';
 import { ShipMenu } from '@ship-ui/core/ship-menu';
 import { BackupState } from '../../backup/backup.state';
 import { DestinationListItemComponent } from '../../backup/destination/destination-list-item/destination-list-item.component';
+import { DestinationSourceToggleComponent } from '../../backup/destination/destination-source-toggle/destination-source-toggle.component';
 import { DestinationListComponent } from '../../backup/destination/destination-list/destination-list.component';
 import { getConfigurationByKey, getConfigurationByUrl } from '../../backup/destination/destination.config-utilities';
 import { SingleDestinationComponent } from '../../backup/destination/single-destination/single-destination.component';
@@ -38,6 +39,7 @@ import { RestoreFlowState } from '../restore-flow.state';
     FormField,
     NullableTextControl,
     ShipButton,
+    DestinationSourceToggleComponent,
     ShipFormField,
     ShipMenu,
     ShipIcon,
@@ -75,7 +77,9 @@ export default class RestoreDestinationComponent {
   targetUrlCtrl = this.targetUrlForm.url().value;
   targetUrlInitial = signal<string | null>(null);
   targetUrlDialogOpen = signal(false);
-  toggleNewDestination = signal(true);
+  /** Which list is shown while no destination is chosen; entering one by hand comes first */
+  destinationSource = signal<string | null>('new');
+  showSavedDestinations = computed(() => this.savedDestinations().length > 0 && this.destinationSource() === 'saved');
 
   selectedDestinationType = computed(() => {
     const targetUrl = this.#restoreFlowState.destinationTargetUrl();
@@ -151,8 +155,14 @@ export default class RestoreDestinationComponent {
     this.#restoreFlowState.updateTargetUrl(null);
   }
 
+  /** Steps back from configuring a chosen destination to the list of destinations, and from the list to the restore overview */
   goBack() {
-    this.#router.navigate(['general'], { relativeTo: this.#route.parent });
+    if (this.targetUrlModel()) {
+      this.removeDestination();
+      return;
+    }
+
+    this.#router.navigate(['/restore']);
   }
 
   next() {

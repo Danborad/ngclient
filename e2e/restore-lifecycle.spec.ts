@@ -4,10 +4,18 @@ import { expect, test } from './fixtures/authenticated';
 
 const newest = '2026-11-06T12:00:00Z';
 const older = '2026-11-01T12:00:00Z';
+const oldest = '2026-10-25T12:00:00Z';
 const started = '2026-11-07T12:00:00Z';
 const taskId = 73;
 
-async function openRestore(page: Page, loginRequests: Route[], separator: string, source: string) {
+async function openRestore(
+  page: Page,
+  loginRequests: Route[],
+  separator: string,
+  source: string,
+  extraExtensions: string[] = [],
+  browseFileVersions = false
+) {
   await page.route('**/api/v1/systeminfo', (route) =>
     route.fulfill({
       json: {
@@ -28,6 +36,7 @@ async function openRestore(page: Page, loginRequests: Route[], separator: string
           'v1:subscribe:remotecontrol',
           'v2:backup:list-filesets',
           'v2:backup:list-folder',
+          ...extraExtensions,
         ],
       },
     })
@@ -55,7 +64,8 @@ async function openRestore(page: Page, loginRequests: Route[], separator: string
         Success: true,
         Data: [
           { Version: 0, Time: newest },
-          { Version: 7, Time: older },
+          { Version: browseFileVersions ? 1 : 7, Time: older },
+          ...(browseFileVersions ? [{ Version: 2, Time: oldest }] : []),
         ],
       },
     })
@@ -78,7 +88,8 @@ async function openRestore(page: Page, loginRequests: Route[], separator: string
         : body.Paths[0] === folder
           ? [entry(folder + 'photo.jpg')]
           : [
-              entry(source + (body.Time === older ? 'report.txt' : 'current.txt')),
+              entry(source + (browseFileVersions || body.Time === older ? 'report.txt' : 'current.txt')),
+              ...(browseFileVersions && body.Time === newest ? [entry(source + 'new?*.txt')] : []),
               entry(folder, true),
               entry(source + 'unselected.txt'),
             ];
@@ -196,7 +207,7 @@ for (const scenario of [
     if (scenario.overwrite) {
       await page.locator('sh-radio').filter({ hasText: 'Overwrite' }).click();
     } else {
-      await expect(page.locator('[formcontrolname=handleExisting][value=saveTimestamp]')).toBeChecked();
+      await expect(page.locator('input[type=radio][value=saveTimestamp]')).toBeChecked();
     }
     const body = await completeTask(page, restores, tasks);
     expect(body).toMatchObject({
@@ -214,10 +225,141 @@ for (const scenario of [
   });
 }
 
+test('submits the selected metadata and permissions options independently', async ({ page, serverApi }) => {
+  const { restores, tasks } = await openRestore(page, serverApi.loginRequests, '/', '/archive/');
+  await selectOlderFiles(page);
+  await page.getByRole('heading', { name: 'Metadata settings', exact: true }).click();
+  const toggle = (label: string) => page.locator('sh-toggle').filter({ hasText: label }).getByRole('checkbox');
+  const metadata = toggle('Restore file metadata');
+  const permissions = toggle('Restore read/write permissions');
+  await expect(metadata).toBeChecked();
+  await expect(permissions).not.toBeChecked();
+  await metadata.uncheck();
+  await permissions.check();
+  expect(await completeTask(page, restores, tasks)).toMatchObject({ skip_metadata: true, permissions: true });
+});
+
+test('restores to a browser download when the server offers it', async ({ page, serverApi }) => {
+  const { restores, tasks } = await openRestore(page, serverApi.loginRequests, '/', '/archive/', [
+    'v1:backup:restore-download',
+  ]);
+  await selectOlderFiles(page);
+  await expect(page.locator('.download-note')).toHaveCount(0);
+  await page.locator('sh-radio').filter({ hasText: 'Download in the browser' }).click();
+  await expect(page.locator('.download-note')).toBeVisible();
+  const body = await completeTask(page, restores, tasks);
+  expect(body).toMatchObject({ time: older, download: true, restore_path: null });
+});
+
+test('does not offer a browser download when the server does not report it', async ({ page, serverApi }) => {
+  const { restores, tasks } = await openRestore(page, serverApi.loginRequests, '/', '/archive/');
+  await selectOlderFiles(page);
+  await expect(page.locator('sh-radio').filter({ hasText: 'Pick location' })).toBeVisible();
+  await expect(page.locator('sh-radio').filter({ hasText: 'Download in the browser' })).toHaveCount(0);
+  await chooseDestination(page, '/restored');
+  const body = await completeTask(page, restores, tasks);
+  expect(body).not.toHaveProperty('download');
+  expect(body.restore_path).toBe('/restored');
+});
+
 test('shows a failed restore task as a failure rather than a successful completion', async ({ page, serverApi }) => {
   const { restores, tasks } = await openRestore(page, serverApi.loginRequests, '/', '/archive/');
   await selectOlderFiles(page);
   await chooseDestination(page, '/restored');
   const body = await completeTask(page, restores, tasks, true);
   expect(body.time).toBe(older);
+});
+
+test('options Back is a native link and Enter returns without starting a restore', async ({ page, serverApi }) => {
+  const { restores } = await openRestore(page, serverApi.loginRequests, '/', '/archive/');
+  await selectOlderFiles(page);
+  const back = page.getByRole('link', { name: 'Go back', exact: true });
+  await expect(back).toHaveAttribute('href', '/restore/42/select-files');
+  await page.context().route('**/restore/42/select-files', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<title>File selection target</title>',
+    })
+  );
+  const newPage = page.context().waitForEvent('page');
+  await back.click({ modifiers: ['ControlOrMeta'] });
+  const popup = await newPage;
+  await expect(popup).toHaveURL(/\/restore\/42\/select-files$/);
+  await expect(popup).toHaveTitle('File selection target');
+  await popup.close();
+  await expect(page).toHaveURL('/restore/42/options');
+  expect(restores).toHaveLength(0);
+  await back.focus();
+  await back.press('Enter');
+  await expect(page).toHaveURL('/restore/42/select-files');
+  await expect(page.getByRole('heading', { name: 'Select files', exact: true })).toBeVisible();
+  expect(restores).toHaveLength(0);
+});
+
+test('lists a file’s versions and preserves the selection when choosing an older restore version', async ({
+  page,
+  serverApi,
+}) => {
+  const source = '/archive/';
+  const requests: string[] = [];
+  await page.route('**/api/v1/backup/42/files?**', (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(Object.fromEntries(query)).toEqual({
+      'all-versions': 'true',
+      'prefix-only': 'false',
+      'folder-contents': 'false',
+      filter: expect.stringMatching(/^@\/archive\//),
+    });
+    const path = query.get('filter')!.slice(1);
+    requests.push(path);
+    return route.fulfill({
+      json: {
+        Filesets: [
+          { Version: 0, Time: newest },
+          { Version: 1, Time: older },
+          { Version: 2, Time: oldest },
+        ],
+        Files: [{ Path: path, Sizes: path.endsWith('report.txt') ? [40, 25, 10] : [18, -1, -1] }],
+      },
+    });
+  });
+  const { restores } = await openRestore(page, serverApi.loginRequests, '/', source, [], true);
+  const tree = page.getByRole('tree', { name: 'Files and folders', exact: true });
+  const folder = tree.getByRole('treeitem', { name: 'photos', exact: true });
+  await expect(folder.getByRole('button', { name: /^Versions for/ })).toHaveCount(0);
+
+  const newOnly = page.getByRole('button', { name: 'Versions for /archive/new?*.txt', exact: true });
+  await newOnly.click();
+  let rows = tree.locator('.file-versions li');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('18 Bytes');
+  await newOnly.click();
+
+  const keep = tree.getByRole('treeitem', { name: 'unselected.txt', exact: true });
+  await keep.click();
+  const report = tree.getByRole('treeitem', { name: 'report.txt', exact: true });
+  await report.getByRole('button', { name: /^Versions for/ }).press('Enter');
+  await expect(report).toHaveAttribute('aria-checked', 'false');
+  rows = tree.locator('.file-versions li');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toContainText('40 Bytes');
+  await expect(rows.nth(1)).toContainText('25 Bytes');
+  await expect(rows.nth(2)).toContainText('10 Bytes');
+  await expect(rows.nth(0).getByRole('button')).toHaveAttribute('aria-current', 'true');
+  await expect(rows.nth(1).getByRole('button')).toHaveAccessibleName(/^1:/);
+  await rows.nth(1).getByRole('button').click();
+
+  await expect(report).toHaveAttribute('aria-checked', 'true');
+  await expect(keep).toHaveAttribute('aria-checked', 'true');
+  await expect(newOnly).toHaveCount(0);
+  expect(requests).toEqual([source + 'new?*.txt', source + 'report.txt']);
+
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await page.getByRole('button', { name: 'Submit', exact: true }).click();
+  await expect.poll(() => restores.length).toBe(1);
+  expect(restores[0].request().postDataJSON()).toMatchObject({
+    time: older,
+    paths: [source + 'unselected.txt', source + 'report.txt'],
+  });
+  await restores[0].fulfill({ json: { ID: taskId } });
 });

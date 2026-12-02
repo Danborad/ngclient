@@ -35,6 +35,21 @@ describe('restore from configuration Signal Form', () => {
     return { fixture, component: fixture.componentInstance, imported, importConfig, create, error, navigate };
   }
 
+  it('exposes Back as a home link without importing or creating a job', () => {
+    const { fixture, component, importConfig, create } = setup();
+    const back = fixture.nativeElement.querySelector('header .actions > :first-child') as HTMLElement;
+    expect(back.tagName).toBe('A');
+    expect(back.getAttribute('href')).toBe('/');
+    component.importForm.passphrase().value.set('keep input');
+    component.isRestoring.set(true);
+    fixture.detectChanges();
+    expect(back.getAttribute('href')).toBe('/');
+    expect(fixture.nativeElement.querySelector('button[type=submit]').disabled).toBe(true);
+    expect(importConfig).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(component.importForm.passphrase().value()).toBe('keep input');
+  });
+
   it('submits the exact rendered passphrase and default import options, then creates a temporary job', () => {
     const { fixture, component, imported, importConfig, create, navigate } = setup();
     component.importForm.config().value.set('AAH/');
@@ -61,6 +76,17 @@ describe('restore from configuration Signal Form', () => {
     expect(create).toHaveBeenCalledExactlyOnceWith({ body: { Backup: backup }, query: { temporary: true } });
     expect(navigate).toHaveBeenCalledExactlyOnceWith(['/restore-draft', 'temporary-42']);
     expect(component.isRestoring()).toBe(false);
+  });
+
+  it('remembers the temporary job so the restore page can offer to continue it', () => {
+    localStorage.removeItem('v1:duplicati:restoreDrafts');
+    const { component, imported } = setup();
+    component.importForm.config().value.set('AAH/');
+    component.submit();
+    imported.next({ data: { Backup: { Name: 'restored', OperationType: 'Backup', TargetURL: 'file:///archive' } } });
+    imported.complete();
+    expect(JSON.parse(localStorage.getItem('v1:duplicati:restoreDrafts') ?? '[]')).toEqual(['temporary-42']);
+    localStorage.removeItem('v1:duplicati:restoreDrafts');
   });
 
   it('renders a null passphrase as empty without changing its submitted value', () => {

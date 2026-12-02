@@ -64,9 +64,9 @@
     }
   }
 
-  <sh-toggle-card [disableToggle]="true" class="advanced-options">
-    <ng-container title>
-      <ng-container i18n>Advanced options</ng-container>
+  <section class="advanced-options">
+    <header>
+      <h3 i18n>Advanced options</h3>
 
       @let _nonSelectedAdvancedFormViews = nonSelectedAdvancedFormViews();
 
@@ -98,7 +98,7 @@
           </sh-menu>
 
           <sh-menu>
-            <button shButton type="button" class="small">
+            <button shButton type="button" class="small" aria-label="Advanced option actions" i18n-aria-label>
               <sh-icon>dots-three-vertical</sh-icon>
             </button>
 
@@ -111,36 +111,38 @@
           </sh-menu>
         </div>
       }
-    </ng-container>
+    </header>
 
-    @if (showTextArea()) {
-      <textarea
-        class="raw-text-area"
-        wrap="off"
-        [ngModel]="settingsAsText()"
-        (ngModelChange)="updateSettingsFromText($event)"
-        [ngModelOptions]="{ updateOn: 'blur' }"
-        placeholder="Paste advanced options here, one per line."></textarea>
-    } @else {
-      @for (optionName of advancedFormFieldNames(); track $index) {
-        @let formView = getFormView('advanced', optionName) ?? getDefaultFormView(optionName);
+    <div class="advanced-options-content">
+      @if (showTextArea()) {
+        <textarea
+          #settingsText
+          class="raw-text-area"
+          wrap="off"
+          [formField]="settingsTextForm.text"
+          (blur)="updateSettingsFromText(settingsText.value)"
+          placeholder="Paste advanced options here, one per line."></textarea>
+      } @else {
+        @for (optionName of advancedFormFieldNames(); track $index) {
+          @let formView = getFormView('advanced', optionName) ?? getDefaultFormView(optionName);
 
-        <ng-container
-          *ngTemplateOutlet="
-            fieldTemplate;
-            context: {
-              $implicit: {
-                index: $index,
-                formView: formView,
-                fieldGroup: 'advanced',
-                destinationType: _destinationType,
-                oauthField: config.oauthField,
-              },
-            }
-          "></ng-container>
+          <ng-container
+            *ngTemplateOutlet="
+              fieldTemplate;
+              context: {
+                $implicit: {
+                  index: $index,
+                  formView: formView,
+                  fieldGroup: 'advanced',
+                  destinationType: _destinationType,
+                  oauthField: config.oauthField,
+                },
+              }
+            "></ng-container>
+        }
       }
-    }
-  </sh-toggle-card>
+    </div>
+  </section>
 
   <ng-template #fieldTemplate let-item>
     <div class="field-row" [class.single-field]="item.fieldGroup !== 'advanced'">
@@ -171,9 +173,10 @@
           </label>
           <input
             type="text"
+            appNullableText
             [id]="formFieldId"
-            [ngModel]="formInput"
-            (ngModelChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)" />
+            [formField]="destinationPathField(item.fieldGroup, item.formView.name)"
+            (valueChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)" />
         </app-file-tree>
       } @else if (item.formView.type === 'FolderTree') {
         <app-file-tree
@@ -192,9 +195,10 @@
           </label>
           <input
             type="text"
+            appNullableText
             [id]="formFieldId"
-            [ngModel]="formInput"
-            (ngModelChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)" />
+            [formField]="destinationFolderField(item.fieldGroup, item.formView.name)"
+            (valueChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)" />
         </app-file-tree>
       } @else if (
         item.formView.type === 'String' ||
@@ -234,14 +238,16 @@
               "></ng-container>
           </label>
 
-          <input
-            [type]="item.formView.type === 'Email' ? 'email' : 'text'"
-            [id]="formFieldId"
-            [ngModel]="formInput"
-            autocomplete="off"
-            (keydown)="onKeyDown(item.fieldGroup, item.formView.name, item.formView.type, $event)"
-            (paste)="onFieldPaste(item.fieldGroup, item.formView.name, $event)"
-            (ngModelChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)" />
+          @if (destinationTextField(item.fieldGroup, item.formView.name); as textField) {
+            <input
+              [type]="item.formView.type === 'Email' ? 'email' : 'text'"
+              [id]="formFieldId"
+              [formField]="textField"
+              autocomplete="off"
+              (keydown)="onKeyDown(item.fieldGroup, item.formView.name, item.formView.type, $event)"
+              (paste)="onFieldPaste(item.fieldGroup, item.formView.name, $event)"
+              (input)="updateFieldValue(item.fieldGroup, item.formView.name, $event.target.value)" />
+          }
 
           @let inputValue = fieldValue;
           @let hasLeadingSlashes = hasLeadingSlash(inputValue ?? '');
@@ -299,11 +305,12 @@
               "></ng-container>
           </label>
           <input
+            #passwordInput
             [type]="$any(item.formView).showPassword ? 'text' : 'password'"
             autocomplete="new-password"
             [id]="formFieldId"
-            [ngModel]="formInput"
-            (ngModelChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)" />
+            [formField]="destinationPasswordField(item.fieldGroup, item.formView.name)"
+            (input)="updateFieldValue(item.fieldGroup, item.formView.name, passwordInput.value)" />
 
           @if (item.oauthField === item.formView.name) {
             <span
@@ -334,14 +341,10 @@
         </sh-form-field>
       } @else if (item.formView.type === 'Enumeration') {
         @let options = mapOptions(item.formView);
+        @let field = destinationChoiceField(item.fieldGroup, item.formView.name);
 
-        @if (options) {
-          <sh-select
-            [options]="options"
-            [isClearable]="false"
-            [optionTemplate]="enumOptionTemplate"
-            label="key"
-            value="value">
+        @if (options && field) {
+          <div class="destination-enumeration">
             <label [for]="formFieldId">
               @if (item.formView.isMandatory && isFieldEmpty) {
                 <sup i18n-shTooltip shTooltip="This field is mandatory">*</sup>
@@ -361,16 +364,21 @@
                   }
                 "></ng-container>
             </label>
-            <input
-              type="text"
+            <select
+              #choiceSelect
               [id]="formFieldId"
-              [ngModel]="formInput"
-              (ngModelChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)" />
-          </sh-select>
-
-          <ng-template let-option #enumOptionTemplate>
-            {{ option.key }} {{ option.value && option.value != option.key ? '(' + option.value + ')' : '' }}
-          </ng-template>
+              [formField]="field"
+              (change)="updateFieldValue(item.fieldGroup, item.formView.name, choiceSelect.value)">
+              @if (!hasChoice(options, formInput)) {
+                <option [value]="formInput ?? ''" disabled>{{ formInput }}</option>
+              }
+              @for (option of options; track $index) {
+                <option [value]="option.value ?? ''">
+                  {{ option.key }} {{ option.value && option.value !== option.key ? '(' + option.value + ')' : '' }}
+                </option>
+              }
+            </select>
+          </div>
         }
       } @else if (item.formView.type === 'NonValidatedSelectableString') {
         @let options = mapOptionsWithFreeText(item.formView, formInput);
@@ -409,10 +417,11 @@
 
             <input
               type="text"
+              appDestinationFreeText
               [id]="formFieldId"
-              [ngModel]="formInput"
+              [formField]="destinationFreeTextField(item.fieldGroup, item.formView.name)"
               (paste)="onFieldPaste(item.fieldGroup, item.formView.name, $event)"
-              (input)="onFreeTextInput(item.fieldGroup, item.formView.name, $event)" />
+              (valueChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)" />
           </sh-select>
 
           <!-- The free-text row has only a value, so show it without brackets -->
@@ -429,8 +438,8 @@
       } @else if (item.formView.type === 'Size') {
         <app-size
           [inputType]="item.Name"
-          [ngModel]="formInput"
-          (ngModelChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)"
+          [formField]="destinationSizeField(item.fieldGroup, item.formView.name)"
+          (sizeChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)"
           [customId]="formFieldId">
           <label [for]="formFieldId">
             @if (item.formView.isMandatory && isFieldEmpty) {
@@ -474,10 +483,17 @@
               "></ng-container>
           </label>
           <input
+            #integerInput
             type="number"
             [id]="formFieldId"
-            [ngModel]="formInput"
-            (ngModelChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)" />
+            [formField]="destinationIntegerField(item.fieldGroup, item.formView.name)"
+            (input)="
+              updateFieldValue(
+                item.fieldGroup,
+                item.formView.name,
+                integerInput.value === '' ? null : integerInput.valueAsNumber
+              )
+            " />
           <sh-icon prefix>numpad</sh-icon>
         </sh-form-field>
       } @else if (item.formView.type === 'Boolean') {
@@ -500,11 +516,11 @@
           </label>
 
           <input
+            #booleanInput
             type="checkbox"
-            [checked]="isTrue(formInput)"
-            (change)="
-              updateFieldValue(item.fieldGroup, item.formView.name, $event.target.checked ? 'true' : 'false')
-            " />
+            [id]="formFieldId"
+            [formField]="destinationBooleanField(item.fieldGroup, item.formView.name)"
+            (change)="updateFieldValue(item.fieldGroup, item.formView.name, booleanInput.checked ? 'true' : 'false')" />
         </sh-toggle>
       } @else if (item.formView.type === 'Flags') {
         @let options = mapOptions(item.formView);
@@ -538,9 +554,10 @@
             </label>
             <input
               type="text"
-              id="text"
-              [ngModel]="formInput"
-              (ngModelChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)" />
+              appDestinationFlags
+              [id]="formFieldId"
+              [formField]="destinationFlagsField(item.fieldGroup, item.formView.name)"
+              (valueChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)" />
           </sh-select>
 
           <ng-template let-option #optionTemplate>
@@ -550,8 +567,8 @@
       } @else if (item.formView.type === 'Timespan' || item.formView.type === 'DateTime') {
         <app-timespan
           [inputType]="item.formView.name"
-          [ngModel]="formInput"
-          (ngModelChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)"
+          [formField]="destinationTimeField(item.fieldGroup, item.formView.name)"
+          (timeChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)"
           [customId]="formFieldId">
           <label [for]="formFieldId">
             @if (item.formView.isMandatory && isFieldEmpty) {
@@ -575,8 +592,8 @@
         </app-timespan>
       } @else if (item.formView.type === 'FreeText') {
         <app-file-drop-textarea
-          [ngModel]="formInput"
-          (ngModelChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)"
+          [formField]="destinationMultilineField(item.fieldGroup, item.formView.name)"
+          (contentEdit)="updateFieldValue(item.fieldGroup, item.formView.name, $event)"
           [customId]="formFieldId"
           [placeholder]="item.formView.longDescription">
           <label>
@@ -614,21 +631,24 @@
                   </button>
                 </div>
               } @else {
-                <sh-select [options]="restoreBackupIdOptions()" [isClearable]="false">
+                <div class="restore-backup-picker">
                   <label [for]="formFieldId">
                     <sup i18n-shTooltip shTooltip="This field is mandatory">*</sup>
                     <span i18n>Pick the backup to restore from</span>
                   </label>
-                  <input
-                    type="text"
+                  <select
+                    #backupPicker
                     [id]="formFieldId"
-                    [ngModel]="formInput"
-                    (ngModelChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)" />
-                </sh-select>
-
-                <ng-template let-option #backupIdOptionTemplate>
-                  {{ option.key }} {{ option.value && option.value != option.key ? '(' + option.value + ')' : '' }}
-                </ng-template>
+                    [formField]="restoreBackupForm.backupId"
+                    (change)="updateFieldValue(item.fieldGroup, item.formView.name, backupPicker.value)">
+                    @if (!restoreBackupIdOptions().includes(formInput)) {
+                      <option [value]="formInput ?? ''" disabled>{{ formInput }}</option>
+                    }
+                    @for (backupId of restoreBackupIdOptions(); track $index) {
+                      <option [value]="backupId">{{ backupId }}</option>
+                    }
+                  </select>
+                </div>
               }
             } @else {
               <sh-form-field>
@@ -653,18 +673,24 @@
                     "></ng-container>
                 </label>
                 <input
-                  [type]="'text'"
+                  #storageIdInput
+                  type="text"
                   [id]="formFieldId"
-                  [ngModel]="formInput"
+                  [formField]="storageIdForm.backupId"
                   autocomplete="off"
                   [placeholder]="item.formView.longDescription"
-                  [disabled]="true"
-                  (ngModelChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)" />
+                  (input)="updateFieldValue(item.fieldGroup, item.formView.name, storageIdInput.value)" />
 
                 <sh-icon prefix>textbox</sh-icon>
               </sh-form-field>
-              @if (getIsDisabled(formFieldId)) {
-                <button shButton type="button" class="outlined" (click)="toggleDisabled(formFieldId)" i18n>
+              @if (!storageIdEditable()) {
+                <button
+                  shButton
+                  type="button"
+                  class="outlined"
+                  aria-label="Edit backup ID"
+                  i18n-aria-label
+                  (click)="storageIdEditable.set(true)">
                   <sh-icon>pencil</sh-icon>
                 </button>
               }
@@ -683,10 +709,10 @@
               </button>
             } @else {
               <div class="info" i18n>Connect to the console to use Duplicati storage.</div>
-              <button shButton type="button" class="outlined" [routerLink]="['/connect/logon']" i18n>
+              <a shButton class="outlined" [routerLink]="['/connect/logon']" i18n>
                 Connect&nbsp;now
                 <sh-icon>arrow-right</sh-icon>
-              </button>
+              </a>
             }
           </div>
         }
@@ -715,11 +741,12 @@
             </label>
 
             <input
+              #filenCode
               type="text"
               [id]="formFieldId"
-              [ngModel]="formInput"
+              [formField]="filenAuthForm.code"
               autocomplete="off"
-              (ngModelChange)="updateFieldValue(item.fieldGroup, item.formView.name, $event)" />
+              (input)="updateFieldValue(item.fieldGroup, item.formView.name, filenCode.value)" />
 
             <sh-icon prefix>textbox</sh-icon>
             <button

@@ -1,8 +1,14 @@
 import { computed, effect, inject, Injectable, signal } from '@angular/core';
-import { defer, finalize, take, tap } from 'rxjs';
+import { catchError, concatMap, concatWith, defer, EMPTY, finalize, from, take, tap } from 'rxjs';
 import { randomUUID } from '../functions/crypto';
 import { localStorageSignal } from '../functions/localstorage-signal';
-import { DeleteApiV1BackupByIdData, DuplicatiServer, GetApiV1BackupsResponse, Options } from '../openapi';
+import {
+  DeleteApiV1BackupByIdData,
+  DuplicatiServer,
+  GetApiV1BackupsResponse,
+  Options,
+  QueueCompletionAction,
+} from '../openapi';
 import { ServerStateService } from '../services/server-state.service';
 import { SysinfoState } from './sysinfo.state';
 
@@ -112,6 +118,7 @@ export class BackupsState {
   #backupsLoading = signal(false);
   #startingBackup = signal<string | null>(null);
   #deletingBackup = signal<string | null>(null);
+  #startingAllBackups = signal(false);
 
   #timeType = localStorageSignal<TimeType>(LOCALSTORAGE_BACKUP_LIST_SHOW_ACTUAL_TIMES, 'relative');
   #orderBy = localStorageSignal<OrderBy>(LOCALSTORAGE_BACKUP_LIST_ORDER_BY, 'id');
@@ -123,6 +130,7 @@ export class BackupsState {
   backupsLoading = this.#backupsLoading.asReadonly();
   startingBackup = this.#startingBackup.asReadonly();
   deletingBackup = this.#deletingBackup.asReadonly();
+  startingAllBackups = this.#startingAllBackups.asReadonly();
   draftBackups = this.#draftBackups.asReadonly();
 
   #hasWebsocketBackupListUpdate = computed(
@@ -210,6 +218,12 @@ export class BackupsState {
       .pipe(
         take(1),
         tap((res) => this.#backups.set(res)),
+        catchError(() => {
+          // The HTTP interceptor reports the failure. Keep the previous list,
+          // and do not cache a failed refresh as if it had succeeded.
+          if (this.#timestamp === now) this.#timestamp = timestamp;
+          return EMPTY;
+        }),
         finalize(() => this.#backupsLoading.set(false))
       )
       .subscribe();
@@ -232,6 +246,50 @@ export class BackupsState {
   }
 
   /**
+   * Starts several backups, one request at a time so the server queues them in the given order.
+   * A failed start does not stop the remaining ones. The list is refreshed once at the end.
+   *
+   * With an action other than 'None', the server is asked to shut down or restart the computer
+   * when its queue has run empty. That request is sent last, as the server refuses it while
+   * nothing is running or queued.
+   */
+  startBackups(ids: string[], afterAction: QueueCompletionAction = 'None', onAfterActionFailed: () => void = () => {}) {
+    if (!ids.length || this.#startingAllBackups()) return;
+    this.#startingAllBackups.set(true);
+
+    const setAfterAction =
+      afterAction === 'None'
+        ? EMPTY
+        : defer(() =>
+            this.#dupServer.postApiV1ServerstateQueueCompletionAction({ body: { Action: afterAction } })
+          ).pipe(
+            take(1),
+            catchError(() => {
+              onAfterActionFailed();
+              return EMPTY;
+            })
+          );
+
+    from(ids)
+      .pipe(
+        concatMap((id) => {
+          this.#startingBackup.set(id);
+          return defer(() => this.#dupServer.postApiV1BackupByIdStart({ path: { id } })).pipe(
+            take(1),
+            catchError(() => EMPTY)
+          );
+        }),
+        concatWith(setAfterAction),
+        finalize(() => {
+          this.#startingBackup.set(null);
+          this.#startingAllBackups.set(false);
+          this.getBackups(true);
+        })
+      )
+      .subscribe();
+  }
+
+  /**
    * Enables or disables a backup. The local list is updated as soon as the server accepts
    * the change, so the UI does not wait for the next backup list refresh.
    */
@@ -248,6 +306,17 @@ export class BackupsState {
         );
         this.getBackups(true);
       })
+    );
+  }
+
+  /**
+   * Skips the next scheduled run of a backup. The server moves the schedule to the slot after it,
+   * and the list is refreshed so the new schedule time is shown.
+   */
+  skipNextRun(id: string) {
+    return defer(() => this.#dupServer.postApiV1BackupByIdSkipNextRun({ path: { id } })).pipe(
+      take(1),
+      tap(() => this.getBackups(true))
     );
   }
 

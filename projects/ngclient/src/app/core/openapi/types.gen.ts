@@ -50,6 +50,8 @@ export type BackupDto = {
     ConnectionStringID?: number;
     OperationType?: OperationType;
     Enabled?: boolean;
+    RunAfterBackupID: string | null;
+    RunAfterCondition: RunAfterCondition;
     DBPath: string | null;
     DBPathExists: boolean;
     Sources: Array<string> | null;
@@ -72,6 +74,8 @@ export type BackupInputDto = {
     ConnectionStringID?: number;
     OperationType?: OperationType;
     Enabled?: boolean | null;
+    RunAfterBackupID?: string | null;
+    RunAfterCondition?: RunAfterCondition;
     Sources?: Array<string> | null;
     Settings?: Array<SettingInputDto> | null;
     Filters?: Array<FilterInputDto> | null;
@@ -317,6 +321,7 @@ export type GetTaskStateDto = {
     TaskFinished?: string | null;
     ErrorMessage?: string | null;
     Exception?: string | null;
+    FailedDestinations?: Array<string> | null;
 };
 
 export type ICommandLineArgument = {
@@ -408,6 +413,8 @@ export type ImportBackupInputDto = {
     replace_settings?: {
         [key: string]: string;
     } | null;
+    expand_env_vars?: boolean | null;
+    global_options?: string | null;
 };
 
 export type ImportBackupOutputDto = {
@@ -630,6 +637,11 @@ export type PageInfo = {
     Pages?: number;
 };
 
+export type PreloadSettingsPathDto = {
+    Path: string | null;
+    Exists: boolean;
+};
+
 export type PurgeBrokenFilesRequestDto = {
     BackupId: string | null;
 };
@@ -641,6 +653,17 @@ export type PurgeFilesRequestDto = {
     SuppressCompact?: boolean | null;
 };
 
+export type QueueCompletionAction = 'None' | 'Shutdown' | 'Reboot' | 'RunScript';
+
+export type QueueCompletionActionDto = {
+    PendingAction?: QueueCompletionAction;
+    SupportedActions?: Array<QueueCompletionAction> | null;
+};
+
+export type QueueCompletionActionInputDto = {
+    Action?: QueueCompletionAction;
+};
+
 export type RefreshTokenInputDto = {
     Nonce?: string | null;
 };
@@ -649,6 +672,7 @@ export type RemoteControlStatusOutput = {
     CanEnable?: boolean;
     IsEnabled?: boolean;
     IsConnected?: boolean;
+    PausedUntil?: string | null;
     IsRegistering?: boolean;
     IsRegisteringFaulted?: boolean;
     IsRegisteringCompleted?: boolean;
@@ -685,6 +709,7 @@ export type RestoreInputDto = {
     options?: {
         [key: string]: string | null;
     } | null;
+    download?: boolean | null;
 };
 
 export type RestoreTaskConfigElementDto = {
@@ -704,6 +729,8 @@ export type RestoreTaskConfigElementDto = {
 export type RestoreTestRequestDto = {
     BackupId: string | null;
 };
+
+export type RunAfterCondition = 'Success' | 'Always';
 
 export type ScheduleDto = {
     ID: number;
@@ -786,8 +813,11 @@ export type ServerStatusDto = {
     LastNotificationUpdateID: number;
     UpdatedVersion: string | null;
     UpdaterState: UpdatePollerStates;
+    UpdateCheckError?: string | null;
+    UpdateCheckFinished?: string | null;
     UpdateDownloadLink: string | null;
     UpdateDownloadProgress: number;
+    QueueCompletionAction?: QueueCompletionAction;
     readonly Type?: string | null;
 };
 
@@ -827,6 +857,11 @@ export type SigninTokenOutputDto = {
 
 export type SingleOperationTokenOutputDto = {
     Token?: string | null;
+};
+
+export type SkipNextRunOutputDto = {
+    Status?: string | null;
+    NextScheduledRun?: string;
 };
 
 export type SpecialFolderDto = {
@@ -901,6 +936,8 @@ export type SystemInfoDto = {
     PowerModeProviders: Array<string> | null;
     LocalLicenseStatus: LicenseStatusDto;
     RemoteLicenseStatus: LicenseStatusDto;
+    DatabaseFieldsEncrypted: boolean;
+    PreloadSettingsPaths: Array<PreloadSettingsPathDto> | null;
 };
 
 export type SystemStatusDto = {
@@ -992,6 +1029,31 @@ export type TempDiskSpaceResult = {
     RestoreCacheMax: number;
 };
 
+export type TemporaryBackupDto = {
+    ID?: string | null;
+    Name?: string | null;
+    TargetURL?: string | null;
+};
+
+export type TestEmailRequestDto = {
+    Options?: {
+        [key: string]: string | null;
+    } | null;
+    BackupId?: string | null;
+    IncludeGlobalOptions?: boolean | null;
+};
+
+export type TestEmailResponseDto = {
+    Success: boolean;
+    Error: string | null;
+    StatusCode: string | null;
+    Data?: TestEmailResult;
+};
+
+export type TestEmailResult = {
+    Log: Array<string> | null;
+};
+
 export type TestFilterRequestDto = {
     Paths?: Array<string> | null;
     Sources?: Array<string> | null;
@@ -1073,6 +1135,8 @@ export type BackupDtoWritable = {
     ConnectionStringID?: number;
     OperationType?: OperationType;
     Enabled?: boolean;
+    RunAfterBackupID: string | null;
+    RunAfterCondition: RunAfterCondition;
     DBPath: string | null;
     DBPathExists: boolean;
     Sources: Array<string> | null;
@@ -1132,8 +1196,11 @@ export type ServerStatusDtoWritable = {
     LastNotificationUpdateID: number;
     UpdatedVersion: string | null;
     UpdaterState: UpdatePollerStates;
+    UpdateCheckError?: string | null;
+    UpdateCheckFinished?: string | null;
     UpdateDownloadLink: string | null;
     UpdateDownloadProgress: number;
+    QueueCompletionAction?: QueueCompletionAction;
 };
 
 export type SettingDtoWritable = {
@@ -1199,6 +1266,8 @@ export type SystemInfoDtoWritable = {
     PowerModeProviders: Array<string> | null;
     LocalLicenseStatus: LicenseStatusDto;
     RemoteLicenseStatus: LicenseStatusDto;
+    DatabaseFieldsEncrypted: boolean;
+    PreloadSettingsPaths: Array<PreloadSettingsPathDto> | null;
 };
 
 export type SystemStatusDtoWritable = {
@@ -1547,6 +1616,22 @@ export type PostApiV1BackupsResponses = {
 };
 
 export type PostApiV1BackupsResponse = PostApiV1BackupsResponses[keyof PostApiV1BackupsResponses];
+
+export type GetApiV1BackupsTemporaryData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/backups/temporary';
+};
+
+export type GetApiV1BackupsTemporaryResponses = {
+    /**
+     * OK
+     */
+    200: Array<TemporaryBackupDto>;
+};
+
+export type GetApiV1BackupsTemporaryResponse = GetApiV1BackupsTemporaryResponses[keyof GetApiV1BackupsTemporaryResponses];
 
 export type PostApiV1BackupsImportData = {
     body: ImportBackupInputDto;
@@ -1921,6 +2006,24 @@ export type PostApiV1RemoteoperationCreateResponses = {
     200: unknown;
 };
 
+export type GetApiV1RestoreDownloadByIdData = {
+    body?: never;
+    path: {
+        id: number;
+    };
+    query: {
+        token: string;
+    };
+    url: '/api/v1/restore-download/{id}';
+};
+
+export type GetApiV1RestoreDownloadByIdResponses = {
+    /**
+     * OK
+     */
+    200: unknown;
+};
+
 export type GetApiV1ServersettingsData = {
     body?: never;
     path?: never;
@@ -2040,6 +2143,36 @@ export type PostApiV1ServerstateResumeResponses = {
     200: unknown;
 };
 
+export type GetApiV1ServerstateQueueCompletionActionData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/serverstate/queue-completion-action';
+};
+
+export type GetApiV1ServerstateQueueCompletionActionResponses = {
+    /**
+     * OK
+     */
+    200: QueueCompletionActionDto;
+};
+
+export type GetApiV1ServerstateQueueCompletionActionResponse = GetApiV1ServerstateQueueCompletionActionResponses[keyof GetApiV1ServerstateQueueCompletionActionResponses];
+
+export type PostApiV1ServerstateQueueCompletionActionData = {
+    body: QueueCompletionActionInputDto;
+    path?: never;
+    query?: never;
+    url: '/api/v1/serverstate/queue-completion-action';
+};
+
+export type PostApiV1ServerstateQueueCompletionActionResponses = {
+    /**
+     * OK
+     */
+    200: unknown;
+};
+
 export type GetApiV1SysteminfoData = {
     body?: never;
     path?: never;
@@ -2087,6 +2220,22 @@ export type GetApiV1TasksResponses = {
 };
 
 export type GetApiV1TasksResponse = GetApiV1TasksResponses[keyof GetApiV1TasksResponses];
+
+export type PostApiV1TasksStopData = {
+    body?: never;
+    path?: never;
+    query?: {
+        abort?: boolean;
+    };
+    url: '/api/v1/tasks/stop';
+};
+
+export type PostApiV1TasksStopResponses = {
+    /**
+     * OK
+     */
+    200: unknown;
+};
 
 export type GetApiV1TaskByTaskidData = {
     body?: never;
@@ -2277,6 +2426,7 @@ export type DeleteApiV1BackupByIdData = {
         'delete-remote-files'?: boolean;
         'delete-local-db'?: boolean;
         force?: boolean;
+        'remote-destinations'?: Array<string>;
     };
     url: '/api/v1/backup/{id}';
 };
@@ -2335,6 +2485,7 @@ export type GetApiV1BackupByIdFilesData = {
         'all-versions'?: boolean;
         'prefix-only'?: boolean;
         'folder-contents'?: boolean;
+        'missing-only'?: boolean;
     };
     url: '/api/v1/backup/{id}/files';
 };
@@ -2563,6 +2714,24 @@ export type PostApiV1BackupByIdDisableResponses = {
     200: unknown;
 };
 
+export type PostApiV1BackupByIdSkipNextRunData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/backup/{id}/skip-next-run';
+};
+
+export type PostApiV1BackupByIdSkipNextRunResponses = {
+    /**
+     * OK
+     */
+    200: SkipNextRunOutputDto;
+};
+
+export type PostApiV1BackupByIdSkipNextRunResponse = PostApiV1BackupByIdSkipNextRunResponses[keyof PostApiV1BackupByIdSkipNextRunResponses];
+
 export type PostApiV1BackupByIdMovedbData = {
     body: UpdateDbPathInputDto;
     path: {
@@ -2784,7 +2953,9 @@ export type PostApiV1BackupByIdCopytotempData = {
     path: {
         id: string;
     };
-    query?: never;
+    query?: {
+        destination?: string;
+    };
     url: '/api/v1/backup/{id}/copytotemp';
 };
 
@@ -3024,6 +3195,22 @@ export type PostApiV2SystemTempDiskSpaceResponses = {
 };
 
 export type PostApiV2SystemTempDiskSpaceResponse = PostApiV2SystemTempDiskSpaceResponses[keyof PostApiV2SystemTempDiskSpaceResponses];
+
+export type PostApiV2ReportTestEmailData = {
+    body: TestEmailRequestDto;
+    path?: never;
+    query?: never;
+    url: '/api/v2/report/test-email';
+};
+
+export type PostApiV2ReportTestEmailResponses = {
+    /**
+     * OK
+     */
+    200: TestEmailResponseDto;
+};
+
+export type PostApiV2ReportTestEmailResponse = PostApiV2ReportTestEmailResponses[keyof PostApiV2ReportTestEmailResponses];
 
 export type PostApiV2FilesystemTestFilterData = {
     body: TestFilterRequestDto;

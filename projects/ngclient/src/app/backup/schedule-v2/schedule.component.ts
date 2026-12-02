@@ -1,6 +1,6 @@
-import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, linkedSignal, LOCALE_ID } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { FormField } from '@angular/forms/signals';
+import { form, FormField } from '@angular/forms/signals';
 import { ActivatedRoute, Router } from '@angular/router';
 import { ShipButton } from '@ship-ui/core/ship-button';
 import { ShipDatepickerInput } from '@ship-ui/core/ship-datepicker';
@@ -9,9 +9,13 @@ import { ShipIcon } from '@ship-ui/core/ship-icon';
 import { ShipSelect } from '@ship-ui/core/ship-select';
 import { ShipToggle } from '@ship-ui/core/ship-toggle';
 import { ShipToggleCard } from '@ship-ui/core/ship-toggle-card';
-import { DAYJS } from '../../core/providers/dayjs';
+import { BackupsState } from '../../core/states/backups.state';
+import { SysinfoState } from '../../core/states/sysinfo.state';
 import { BackupState } from '../backup.state';
-import { getLocalDateParts, getNextRunDate, SCHEDULE_DEFAULT_OPTIONS } from '../models/schedule-form';
+import { NullableTextControl } from '../general/nullable-text-control';
+import { getNextRunDate, SCHEDULE_DEFAULT_OPTIONS } from '../models/schedule-form';
+import { ScheduleCalendarControl } from './schedule-calendar-control';
+import { getRunAfterOptions, hasOwnTrigger, isSameRunAfterOptions } from './run-after';
 import { formatAllowedDays } from './schedule-summary';
 
 const UNIT_OPTIONS = [
@@ -50,6 +54,8 @@ const UNIT_OPTIONS = [
   imports: [
     FormsModule,
     FormField,
+    NullableTextControl,
+    ScheduleCalendarControl,
     ShipFormField,
     ShipToggle,
     ShipIcon,
@@ -67,21 +73,42 @@ export default class ScheduleComponent {
   #backupState = inject(BackupState);
   #router = inject(Router);
   #route = inject(ActivatedRoute);
-  #dayjs = inject(DAYJS);
+  #locale = inject(LOCALE_ID);
+  #backupsState = inject(BackupsState);
+  #sysinfo = inject(SysinfoState);
+
+  hasRunAfter = this.#sysinfo.hasBackupRunAfter;
+  runAfterBackupId = this.#backupState.runAfterBackupId;
+  runAfterField = form(linkedSignal(() => this.runAfterBackupId()));
+  runAfterAlways = this.#backupState.runAfterAlways;
+  runAfterAlwaysForm = form(this.runAfterAlways);
+  // The list of jobs is sent again whenever a job changes, so the options only change when their content does
+  runAfterOptions = computed(
+    () => getRunAfterOptions(this.#backupsState.backups(), this.#backupState.backupId(), this.runAfterBackupId()),
+    { equal: isSameRunAfterOptions }
+  );
+  // The section is hidden when there is no other job to pick
+  showRunAfter = computed(() => this.hasRunAfter() && this.runAfterOptions().length > 0);
+  // The picked job never starts by itself, so this job would only run when that job is started by hand
+  runAfterNeverTriggered = computed(() => {
+    const id = this.runAfterBackupId();
+    if (!id) return false;
+
+    const picked = this.#backupsState.backups().find((x) => x.Backup?.ID === id);
+    return !!picked && !hasOwnTrigger(picked);
+  });
+
+  constructor() {
+    // The editor can be opened directly, before anything has loaded the list of jobs
+    this.#backupsState.getBackups();
+  }
 
   unitOptions = UNIT_OPTIONS;
   scheduleForm = this.#backupState.scheduleForm;
-  datepickerDate = computed(() => {
-    const value = this.scheduleForm.nextTime.date().value();
-    if (!value) return null;
-
-    // The picker parses strings with new Date(), treating YYYY-MM-DD as UTC.
-    // Pass the selected calendar day as a local Date instead.
-    const { year, month, day } = getLocalDateParts(value);
-    return new Date(year, month, day);
-  });
   scheduleType = this.#backupState.scheduleType;
+  scheduleTypeField = form(linkedSignal<string>(() => this.scheduleType()));
   scheduleOptions = SCHEDULE_DEFAULT_OPTIONS;
+
   scheduleSummary = computed(() => {
     if (!this.scheduleForm.autoRun().value()) {
       return {
@@ -97,7 +124,7 @@ export default class ScheduleComponent {
       time: this.scheduleForm.nextTime.time().value(),
       repeatValue: this.scheduleForm.runAgain.repeatValue().value(),
       repeatUnit: this.scheduleForm.runAgain.repeatUnit().value(),
-      allowedDays: formatAllowedDays(this.#dayjs, {
+      allowedDays: formatAllowedDays(this.#locale, {
         mon: allowedDays.mon,
         tue: allowedDays.tue,
         wed: allowedDays.wed,
@@ -108,6 +135,11 @@ export default class ScheduleComponent {
       }),
     };
   });
+
+  selectScheduleType(selected: unknown[]) {
+    const option = this.scheduleOptions.find((entry) => entry === selected[0]);
+    if (option && option.value !== this.scheduleType()) this.updateScheduleType(option.value);
+  }
 
   updateScheduleType(newType: string) {
     const predefinedType = SCHEDULE_DEFAULT_OPTIONS.find((x) => x.value === newType);
@@ -137,6 +169,20 @@ export default class ScheduleComponent {
     } else {
       this.scheduleType.set('custom');
     }
+  }
+
+  selectRunAfter(selected: unknown[]) {
+    const option = this.runAfterOptions().find((entry) => entry === selected[0]);
+    if (option && option.value !== this.runAfterBackupId()) this.setRunAfter(option.value);
+  }
+
+  clearRunAfterIfEmpty(value: string) {
+    if (!value && this.runAfterBackupId()) this.setRunAfter(null);
+  }
+
+  setRunAfter(backupId: string | null | undefined) {
+    this.runAfterBackupId.set(backupId ? String(backupId) : null);
+    if (!backupId) this.runAfterAlways.set(false);
   }
 
   goBack() {

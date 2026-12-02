@@ -1,7 +1,9 @@
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { ActivatedRoute, Router } from '@angular/router';
 import { ShipDialogService } from '@ship-ui/core/ship-dialog';
+import { ShipSelect } from '@ship-ui/core/ship-select';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BackupDto, DuplicatiServer } from '../../core/openapi';
 import { TimespanLiteralsService } from '../../core/services/timespan-literals.service';
@@ -14,6 +16,33 @@ import OptionsComponent from './options.component';
 describe('OptionsComponent form bindings', () => {
   let fixture: ComponentFixture<OptionsComponent>;
   let state: BackupState;
+
+  it('closes retention when focus leaves, while preserving focus within the select and the selected value', async () => {
+    await render([]);
+    const selectElement = fixture.debugElement.query(By.directive(ShipSelect));
+    const select = selectElement.componentInstance as ShipSelect;
+    const host = selectElement.nativeElement as HTMLElement;
+    const input = host.querySelector('input')!;
+    select.open();
+    fixture.detectChanges();
+    // jsdom has no native popover API; keep the real select and focus handling.
+    Object.assign(host.querySelector('[popover]')!, { showPopover: vi.fn(), hidePopover: vi.fn() });
+    await fixture.whenStable();
+
+    // Clicking a non-focusable option can blur the input without a new focus target.
+    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    fixture.detectChanges();
+    expect(select.isOpen()).toBe(true);
+
+    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: host.querySelector('label') }));
+    fixture.detectChanges();
+    expect(select.isOpen()).toBe(true);
+
+    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.createElement('button') }));
+    fixture.detectChanges();
+    expect(select.isOpen()).toBe(false);
+    expect(state.optionsModel().backupRetention).toBe('all');
+  });
 
   async function render(settings: { Name: string; Value: string }[], sync = false) {
     TestBed.configureTestingModule({
@@ -39,7 +68,7 @@ describe('OptionsComponent form bindings', () => {
       ],
     });
     state = TestBed.inject(BackupState);
-    state.generalForm.controls.operationType.setValue(sync ? 'Sync' : 'Backup');
+    state.operationType.set(sync ? 'Sync' : 'Backup');
     state.mapOptionsToForms({ Settings: settings } as BackupDto);
     fixture = TestBed.createComponent(OptionsComponent);
     fixture.detectChanges();
@@ -62,6 +91,15 @@ describe('OptionsComponent form bindings', () => {
     TestBed.resetTestingModule();
   });
 
+  it('shares advanced option edits with the backup settings', async () => {
+    await render([{ Name: '--retry-delay', Value: '10s' }]);
+    const settings = fixture.componentInstance.settings;
+    expect(settings()).toContainEqual(expect.objectContaining({ Name: '--retry-delay', Value: '10s' }));
+    settings.set([{ Name: '--retry-delay', Value: '20s' }]);
+
+    expect(state.mapFormsToSettings()).toContainEqual(expect.objectContaining({ Name: '--retry-delay', Value: '20s' }));
+  });
+
   it.each([
     ['keep-versions', '5', '#backupRetentionVersions', '7'],
     ['keep-time', '3D', '#backupRetentionTime', '9'],
@@ -72,6 +110,28 @@ describe('OptionsComponent form bindings', () => {
     const element = await input(selector, edited);
     expect(state.mapFormsToSettings()).toContainEqual({ Name, Value: Name === 'keep-time' ? '9D' : edited });
     expect(element.value).toBe(edited);
+  });
+
+  it('updates the saved retention setting only after selecting a policy', async () => {
+    HTMLElement.prototype.showPopover ??= vi.fn();
+    HTMLElement.prototype.hidePopover ??= vi.fn();
+    await render([{ Name: 'keep-time', Value: '3D' }]);
+    const host = fixture.debugElement.query(By.directive(ShipSelect)).nativeElement as HTMLElement;
+    const selectInput = host.querySelector('input')!;
+    expect(selectInput.value).toBe('time');
+    host.querySelector<HTMLElement>('sh-form-field')!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(state.mapFormsToSettings()).toContainEqual({ Name: 'keep-time', Value: '3D' });
+    Array.from(host.querySelectorAll<HTMLElement>('li.option'))
+      .find((option) => option.textContent.includes('Keep a specific number of backups'))!
+      .click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await input('#backupRetentionVersions', '7');
+    const settings = state.mapFormsToSettings();
+    expect(settings).toContainEqual({ Name: 'keep-versions', Value: '7' });
+    expect(settings.some((setting) => setting.Name === 'keep-time')).toBe(false);
   });
 
   it('keeps an empty number null and resets the form without disconnecting the rendered input', async () => {

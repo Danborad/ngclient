@@ -52,6 +52,16 @@ describe('RestoreFlowState restore request submission', () => {
     });
     return { state, response, restore, navigate, route };
   }
+  it('forgets the draft once its restore has started', () => {
+    localStorage.setItem('v1:duplicati:restoreDrafts', JSON.stringify(['other', '42']));
+    const { state, response } = setup();
+    state.submit();
+    expect(JSON.parse(localStorage.getItem('v1:duplicati:restoreDrafts')!)).toEqual(['other', '42']);
+    response.next({ ID: 123 });
+    response.complete();
+    expect(JSON.parse(localStorage.getItem('v1:duplicati:restoreDrafts')!)).toEqual(['other']);
+    localStorage.removeItem('v1:duplicati:restoreDrafts');
+  });
   it('sends the chosen version, exact files, recursive folders and safe restore options', () => {
     const { state, restore, response, navigate, route } = setup();
     state.selectOption.set('7');
@@ -103,6 +113,35 @@ describe('RestoreFlowState restore request submission', () => {
           source_prefix: '@source',
         }),
       })
+    );
+  });
+  it('restores the entries a target needs along with the selected ones', () => {
+    const { state, restore } = setup();
+    state.setAlternateRestorePath('@postgresql://?postgresql-host=db', '@/data');
+    state.setAdditionalRestorePaths(['/data/toc', '/data/file.txt']);
+    state.submit();
+    expect(restore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.objectContaining({
+          paths: ['/data/file.txt', '/data/folder/*', 'C:\\folder\\*', '/data/toc'],
+        }),
+      })
+    );
+  });
+  it('adds nothing when everything is restored, and forgets what another target needed', () => {
+    const { state, restore } = setup();
+    state.setAdditionalRestorePaths(['/data/toc']);
+    state.selectFilesForm.patchValue({ filesToRestore: '' });
+    state.submit();
+    expect(restore).toHaveBeenLastCalledWith(
+      expect.objectContaining({ body: expect.objectContaining({ paths: [''] }) })
+    );
+
+    state.selectFilesForm.patchValue({ filesToRestore: '/data/file.txt' });
+    state.setAlternateRestorePath(null, null);
+    state.submit();
+    expect(restore).toHaveBeenLastCalledWith(
+      expect.objectContaining({ body: expect.objectContaining({ paths: ['/data/file.txt'] }) })
     );
   });
   it('normalizes advanced option names while preserving their values', () => {

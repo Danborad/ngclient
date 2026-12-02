@@ -1,3 +1,30 @@
+<ng-template #restoreSourceCard>
+  @if (secondaryDestinations().length) {
+    <app-toggle-card class="restore-source" [disableToggle]="true" [formGroup]="optionsForm">
+      <ng-container title i18n>Where do you want to restore from?</ng-container>
+
+      <sh-radio class="raised primary" i18n>
+        Primary destination
+        <input type="radio" name="restoreSource" value="" formControlName="restoreSource" />
+      </sh-radio>
+
+      @for (destination of secondaryDestinations(); track destination.UrlKey) {
+        <sh-radio class="raised primary">
+          {{ destinationLabel(destination.TargetUrl) }}
+          <input type="radio" name="restoreSource" [value]="destination.UrlKey" formControlName="restoreSource" />
+        </sh-radio>
+      }
+
+      @if (optionsFormSignal()?.restoreSource) {
+        <p class="restore-source-note" i18n>
+          The files and version were picked from the primary destination. A secondary destination may not hold the
+          newest versions yet.
+        </p>
+      }
+    </app-toggle-card>
+  }
+</ng-template>
+
 <form [formGroup]="optionsForm" #formRef (submit)="submit()">
   <h3 class="title-30" i18n>Restore options</h3>
 
@@ -8,42 +35,55 @@
       @if (extendedDataType() === 'o365') {
         <sh-radio class="raised primary" i18n>
           Same Microsoft 365 Tenant
-          <input type="radio" name="restoreFrom" value="same-custom" formControlName="restoreFrom" />
+          <input type="radio" value="same-custom" [formField]="restoreFromField" />
         </sh-radio>
 
         <sh-radio class="raised primary" i18n>
           Different Microsoft 365 Tenant
           <input
             type="radio"
-            name="restoreFrom"
             value="other-custom"
-            formControlName="restoreFrom"
+            [formField]="restoreFromField"
             (click)="chooseCustomRemoteDestination()" />
         </sh-radio>
       } @else if (extendedDataType() === 'gsuite') {
         <sh-radio class="raised primary" i18n>
           Same Google Workspace Account
-          <input type="radio" name="restoreFrom" value="same-custom" formControlName="restoreFrom" />
+          <input type="radio" value="same-custom" [formField]="restoreFromField" />
         </sh-radio>
 
         <sh-radio class="raised primary" i18n>
           Different Google Workspace Account
           <input
             type="radio"
-            name="restoreFrom"
             value="other-custom"
-            formControlName="restoreFrom"
+            [formField]="restoreFromField"
             (click)="chooseCustomRemoteDestination()" />
         </sh-radio>
+      } @else if (isDatabaseBackup()) {
+        @if (canRestoreToDatabase()) {
+          <sh-radio class="raised primary" i18n>
+            Same PostgreSQL database
+            <input type="radio" value="same-custom" [formField]="restoreFromField" />
+          </sh-radio>
+
+          <sh-radio class="raised primary" i18n>
+            Different PostgreSQL database
+            <input
+              type="radio"
+              value="other-custom"
+              [formField]="restoreFromField"
+              (click)="chooseCustomRemoteDestination()" />
+          </sh-radio>
+        } @else {
+          <p class="database-note" i18n>
+            This server cannot restore to a PostgreSQL database. The tables can be restored as files.
+          </p>
+        }
       } @else if (extendedDataType() === 'diskimage') {
         <sh-radio class="raised primary" i18n>
           Target disk
-          <input
-            type="radio"
-            name="restoreFrom"
-            value="diskimage"
-            formControlName="restoreFrom"
-            (click)="chooseDiskDestination()" />
+          <input type="radio" value="diskimage" [formField]="restoreFromField" (click)="chooseDiskDestination()" />
         </sh-radio>
 
         @if (canRestoreToImageFile()) {
@@ -51,9 +91,8 @@
             Image file
             <input
               type="radio"
-              name="restoreFrom"
               value="diskimage-file"
-              formControlName="restoreFrom"
+              [formField]="restoreFromField"
               (click)="chooseImageFileDestination()" />
           </sh-radio>
         }
@@ -61,7 +100,7 @@
 
       <sh-radio class="raised primary" i18n>
         Local file system
-        <input type="radio" name="restoreFrom" value="pickLocation" formControlName="restoreFrom" />
+        <input type="radio" value="pickLocation" [formField]="restoreFromField" />
       </sh-radio>
 
       @if (optionsFormSignal()?.restoreFrom === 'pickLocation') {
@@ -76,13 +115,37 @@
 
       @if (showCustomRemoteRestoreTree()) {
         <app-file-tree
-          [customRemoteMode]="extendedDataType()"
+          [customRemoteMode]="customRemoteTreeMode()"
           [backupId]="backupId()"
           [sourcePrefix]="remoteCustomSourcePrefix()"
           [destinationUrl]="customDestinationUrl()">
           <label for="path">Path</label>
           <input type="text" id="path" formControlName="restoreFromPath" />
         </app-file-tree>
+      }
+
+      @if (isDatabaseTarget()) {
+        <div class="database-target">
+          @if (databaseTarget(); as target) {
+            <dl>
+              <dt i18n>Host</dt>
+              <dd>{{ target.host }}{{ target.port ? ':' + target.port : '' }}</dd>
+              <dt i18n>Database</dt>
+              <dd>{{ target.database }}</dd>
+              <dt i18n>Username</dt>
+              <dd>{{ target.username }}</dd>
+            </dl>
+          } @else {
+            <p class="database-note" i18n>No database is chosen.</p>
+          }
+
+          @if (optionsFormSignal()?.restoreFrom === 'other-custom') {
+            <button shButton type="button" class="raised" (click)="chooseCustomRemoteDestination()" i18n>
+              <sh-icon>pencil-simple</sh-icon>
+              Change database
+            </button>
+          }
+        </div>
       }
 
       @if (optionsFormSignal()?.restoreFrom === 'diskimage-file') {
@@ -160,12 +223,12 @@
     } @else {
       <sh-radio class="raised primary" i18n>
         Original location
-        <input type="radio" name="restoreFrom" value="original" formControlName="restoreFrom" />
+        <input type="radio" value="original" [formField]="restoreFromField" />
       </sh-radio>
 
       <sh-radio class="raised primary" i18n>
         Pick location
-        <input type="radio" name="restoreFrom" value="pickLocation" formControlName="restoreFrom" />
+        <input type="radio" value="pickLocation" [formField]="restoreFromField" />
       </sh-radio>
 
       <app-file-tree
@@ -175,10 +238,69 @@
         <label for="path">Path</label>
         <input type="text" id="path" formControlName="restoreFromPath" />
       </app-file-tree>
+
+      @if (canRestoreToDownload()) {
+        <sh-radio class="raised primary" i18n>
+          Download in the browser
+          <input type="radio" value="download" [formField]="restoreFromField" />
+        </sh-radio>
+
+        @if (optionsFormSignal()?.restoreFrom === 'download') {
+          <p class="download-note" i18n>
+            The files are restored to a temporary folder on the server, packed into one file, and offered in a
+            notification. Use it for a few files, as a large restore needs the space twice.
+          </p>
+        }
+      }
     }
   </app-toggle-card>
 
-  @if (isCustomRemoteRestore() && !isDiskTarget()) {
+  @if (isDatabaseTarget()) {
+    <app-toggle-card [disableToggle]="true">
+      <ng-container title i18n>Restore settings</ng-container>
+
+      @if (isDatabaseTablesOnly()) {
+        <p class="database-note" i18n>
+          Only some of the database is selected, so the rows of the selected tables are loaded into tables that exist.
+          Indexes, constraints and sequence values are not changed. Select the whole database to restore it with all of
+          its objects.
+        </p>
+
+        <sh-toggle class="raised primary" i18n>
+          Create the tables that are missing
+          <input type="checkbox" formControlName="databaseCreateTables" />
+        </sh-toggle>
+
+        <sh-toggle class="raised primary" i18n>
+          Replace the rows of the tables
+          <input type="checkbox" formControlName="databaseOverwrite" />
+        </sh-toggle>
+
+        <p class="database-note" i18n>
+          Without this, a table that already has rows is not loaded. A created table has no indexes or constraints.
+        </p>
+      } @else {
+        <sh-toggle class="raised primary" i18n>
+          Replace the tables that exist in the database
+          <input type="checkbox" formControlName="databaseOverwrite" />
+        </sh-toggle>
+
+        <p class="database-note" i18n>
+          Without this, a restore of the whole database needs an empty database and stops if it finds tables in it.
+        </p>
+
+        <sh-toggle class="raised primary" i18n>
+          Restore a version where a backup failed part-way
+          <input type="checkbox" formControlName="databaseAllowMixedVersions" />
+        </sh-toggle>
+
+        <p class="database-note" i18n>
+          Such a version holds some tables from an earlier backup, which may not fit the rest of the database. Without
+          this, its indexes and constraints are not created and the restore is reported as failed.
+        </p>
+      }
+    </app-toggle-card>
+  } @else if (isCustomRemoteRestore() && !isDiskTarget()) {
     <app-toggle-card [disableToggle]="true">
       <ng-container title i18n>Restore settings</ng-container>
 
@@ -193,14 +315,16 @@
 
       <sh-radio class="raised primary" i18n>
         Overwrite
-        <input type="radio" name="handleExisting" value="overwrite" formControlName="handleExisting" />
+        <input type="radio" value="overwrite" [formField]="handleExistingField" />
       </sh-radio>
 
       <sh-radio class="raised primary" i18n>
         Save different versions with timestamp in file name
-        <input type="radio" name="handleExisting" value="saveTimestamp" formControlName="handleExisting" />
+        <input type="radio" value="saveTimestamp" [formField]="handleExistingField" />
       </sh-radio>
     </app-toggle-card>
+
+    <ng-container [ngTemplateOutlet]="restoreSourceCard" />
 
     @if (!isSync()) {
       <app-toggle-card>
@@ -208,12 +332,12 @@
 
         <sh-toggle class="primary raised" i18n>
           Restore file metadata
-          <input type="checkbox" formControlName="includeMetadata" />
+          <input type="checkbox" [formField]="metadataFields.includeMetadata" />
         </sh-toggle>
 
         <sh-toggle class="primary raised" i18n>
           Restore read/write permissions
-          <input type="checkbox" formControlName="permissions" />
+          <input type="checkbox" [formField]="metadataFields.permissions" />
         </sh-toggle>
       </app-toggle-card>
     }
@@ -224,7 +348,7 @@
 
         <sh-toggle class="primary raised" i18n>
           Register the restored virtual machines with Hyper-V
-          <input type="checkbox" formControlName="registerRestoredItems" />
+          <input type="checkbox" [formField]="metadataFields.registerRestoredItems" />
         </sh-toggle>
 
         <p i18n>
@@ -233,6 +357,12 @@
         </p>
       </app-toggle-card>
     }
+  } @else {
+    <ng-container [ngTemplateOutlet]="restoreSourceCard" />
+  }
+
+  @if (isDatabaseTarget() || (isCustomRemoteRestore() && !isDiskTarget())) {
+    <ng-container [ngTemplateOutlet]="restoreSourceCard" />
   }
 
   @if (hasRestoreOptions() && !isSync()) {
@@ -247,10 +377,10 @@
   }
 
   <div class="form-actions">
-    <button shButton type="button" (click)="goBack()" i18n>
+    <a shButton [routerLink]="['../select-files']" i18n>
       <sh-icon>arrow-left</sh-icon>
       Go back
-    </button>
+    </a>
 
     <button shButton [class.loading]="isSubmitting()" class="raised primary" type="submit" i18n>
       <sh-icon>arrow-right</sh-icon>

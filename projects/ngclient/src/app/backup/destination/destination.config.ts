@@ -18,6 +18,22 @@ import {
   UrlLike,
   ValueOfDestinationFormGroup,
 } from './destination.config-utilities';
+import {
+  isPostgresqlConnectionString,
+  POSTGRESQL_CLIENT_PATH_OPTION,
+  POSTGRESQL_DATABASE_OPTION,
+  POSTGRESQL_DEFAULT_SOURCE_URL,
+  POSTGRESQL_HOST_OPTION,
+  POSTGRESQL_PASSWORD_OPTION,
+  POSTGRESQL_PORT_OPTION,
+  POSTGRESQL_SCHEME,
+  POSTGRESQL_SSLMODE_OPTION,
+  POSTGRESQL_SSLROOTCERT_CONTENT_OPTION,
+  POSTGRESQL_SSLROOTCERT_OPTION,
+  POSTGRESQL_USERNAME_OPTION,
+  postgresqlConnectionStringToOptions,
+  postgresqlOptionsInUrlOrder,
+} from './destination.postgresql';
 import { parseS3EndpointUrl } from './destination.s3-endpoint';
 import {
   DIGITALOCEAN_SERVERS,
@@ -2467,6 +2483,99 @@ export const DESTINATION_CONFIG: DestinationConfig = [
     },
   },
   {
+    key: POSTGRESQL_SCHEME,
+    displayName: $localize`PostgreSQL`,
+    description: $localize`Create backups of a PostgreSQL database.`,
+    sourceDescription: $localize`Use a PostgreSQL database as a remote source.`,
+    searchTerms: 'postgres postgresql pg pgsql database sql supabase neon',
+    icon: 'assets/dest-icons/postgresql.svg',
+    dynamicFields: [
+      {
+        name: POSTGRESQL_HOST_OPTION,
+        type: 'Hostname',
+        order: 1,
+        shortDescription: $localize`Host`,
+        longDescription: $localize`The host name of the database server.`,
+        isMandatory: true,
+      },
+      {
+        name: POSTGRESQL_PORT_OPTION,
+        order: 2,
+        shortDescription: $localize`Port`,
+      },
+      {
+        name: POSTGRESQL_DATABASE_OPTION,
+        order: 3,
+        shortDescription: $localize`Database`,
+        longDescription: $localize`The name of the database to back up. A backup covers one database.`,
+        isMandatory: true,
+      },
+      {
+        name: POSTGRESQL_USERNAME_OPTION,
+        order: 4,
+        shortDescription: $localize`Username`,
+        longDescription: $localize`The role the backup connects as. A read-only role is enough.`,
+        isMandatory: true,
+      },
+      {
+        name: POSTGRESQL_PASSWORD_OPTION,
+        order: 5,
+        shortDescription: $localize`Password`,
+      },
+      {
+        name: POSTGRESQL_SSLMODE_OPTION,
+        order: 6,
+        shortDescription: $localize`TLS mode`,
+      },
+    ],
+    advancedFields: [
+      {
+        name: POSTGRESQL_SSLROOTCERT_OPTION,
+        type: 'FileTree',
+        accepts: '.crt,.pem,.cer,',
+      },
+      {
+        // The certificate itself, pasted or dropped as a file, for where there is no file to point to
+        name: POSTGRESQL_SSLROOTCERT_CONTENT_OPTION,
+        type: 'FreeText',
+        shortDescription: $localize`Root certificate`,
+        longDescription: $localize`The root certificate the server certificate is verified against, as PEM text. Use this or the path to a certificate file, not both.`,
+      },
+      {
+        name: POSTGRESQL_CLIENT_PATH_OPTION,
+        type: 'FolderTree',
+      },
+    ],
+    mapper: {
+      to: (fields: ValueOfDestinationFormGroup): string => {
+        const urlParams = toSearchParams(
+          postgresqlOptionsInUrlOrder({ ...(fields.advanced ?? {}), ...(fields.dynamic ?? {}) })
+        );
+        return `${POSTGRESQL_SCHEME}://${urlParams}`;
+      },
+      from: (destinationType: string, urlObj: UrlLike, plainPath: string) => {
+        // A pasted connection string has a host part; the source URL itself only has named options.
+        // The scheme is not checked here, as a URL with a host part is parsed with a stand-in scheme.
+        const { advanced, dynamic } = urlObj.hostname
+          ? { advanced: {}, dynamic: postgresqlConnectionStringToOptions(urlObj) }
+          : fromSearchParams(POSTGRESQL_SCHEME, urlObj);
+
+        return <ValueOfDestinationFormGroup>{
+          destinationType: POSTGRESQL_SCHEME,
+          advanced: {
+            ...advanced,
+          },
+          dynamic: {
+            ...dynamic,
+          },
+        };
+      },
+      // Hosting platforms hand out connection strings with either scheme
+      intercept: (urlObj: UrlLike) => isPostgresqlConnectionString(urlObj),
+      default: (backupName: string): string => POSTGRESQL_DEFAULT_SOURCE_URL,
+    },
+  },
+  {
     key: 'drimecloud',
     displayName: $localize`Drime Cloud`,
     description: $localize`Store backups in Drime Cloud.`,
@@ -2672,6 +2781,11 @@ export const DESTINATION_CONFIG: DestinationConfig = [
     serverDescription: $localize`The dosya S3 endpoint, s3.dosya.dev. Use your workspace ID as the bucket name; it is shown under Integrations > S3 in the dosya web app.`,
     searchTerms: 'dosya dosya.dev',
   }),
+  CreateCustomS3ProviderEntry('blomp', 'Blomp', null, 'assets/dest-icons/blomp.png', ['.blomp.com'], {
+    servers: [{ key: 'Blomp', value: 'storage.blomp.com' }],
+    serverDescription: $localize`The Blomp S3 endpoint, storage.blomp.com. Create an S3 key on the S3 keys page of the Blomp dashboard; the page also shows your bucket name, which is your email address with "@" written as "-at-".`,
+    searchTerms: 'blomp blomp.com',
+  }),
 ];
 
 export const S3_HOST_SUFFIX_MAP: Record<string, string> = {
@@ -2731,4 +2845,5 @@ export const S3_HOST_SUFFIX_MAP: Record<string, string> = {
   '.myhuaweicloud.eu': 'Huawei Cloud S3',
   '.myqcloud.com': 'Tencent Cloud S3',
   '.dosya.dev': 'dosya S3',
+  '.blomp.com': 'Blomp S3',
 };

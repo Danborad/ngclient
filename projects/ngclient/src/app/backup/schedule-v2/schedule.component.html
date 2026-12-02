@@ -1,10 +1,15 @@
 <h3 class="title-30" i18n>Schedule</h3>
 
-<sh-select [isClearable]="false" [options]="scheduleOptions" label="key" value="value">
+<sh-select
+  [isClearable]="false"
+  [options]="scheduleOptions"
+  label="key"
+  value="value"
+  (selectedOptionsChange)="selectScheduleType($event)">
   <input
     type="text"
-    [ngModel]="scheduleType()"
-    (ngModelChange)="updateScheduleType($event)"
+    appNullableText
+    [formField]="scheduleTypeField"
     i18n-placeholder
     placeholder="Select an option..." />
 </sh-select>
@@ -83,14 +88,13 @@
         <sh-icon suffix>clock</sh-icon>
       </sh-form-field>
 
-      <sh-datepicker-input class="primary sharp">
+      <sh-datepicker-input
+        #calendar="appScheduleCalendar"
+        appScheduleCalendar
+        class="primary sharp"
+        [formField]="scheduleForm.nextTime.date">
         <label for="date">&nbsp;</label>
-        <input
-          type="text"
-          id="date"
-          #dateRef
-          [ngModel]="datepickerDate()"
-          (ngModelChange)="scheduleForm.nextTime.date().value.set($event)" />
+        <input type="text" id="date" #dateRef (input)="calendar.updateValue(dateRef.value)" />
         <sh-icon suffix>calendar</sh-icon>
       </sh-datepicker-input>
     </div>
@@ -147,6 +151,48 @@
       </div>
     </sh-toggle-card>
   }
+}
+
+@if (showRunAfter()) {
+  <section class="run-after">
+    <h4 i18n>Run after another job</h4>
+    <p i18n>This job is also started each time the selected job finishes.</p>
+
+    <!-- The picker matches its value to the options only when the value is set,
+         so it is created again when the options change, as when the list of jobs arrives -->
+    @for (options of [runAfterOptions()]; track options) {
+      <sh-select
+        [isClearable]="true"
+        [options]="options"
+        label="label"
+        value="value"
+        (selectedOptionsChange)="selectRunAfter($event)"
+        (cleared)="setRunAfter(null)">
+        <input
+          #runAfterInput
+          type="text"
+          appNullableText
+          [formField]="runAfterField"
+          (input)="clearRunAfterIfEmpty(runAfterInput.value)"
+          i18n-placeholder
+          placeholder="Do not run after another job" />
+      </sh-select>
+    }
+
+    @if (runAfterBackupId()) {
+      <sh-toggle class="raised primary" i18n>
+        Also run when that job fails or is stopped
+        <input type="checkbox" id="runAfterAlways" [formField]="runAfterAlwaysForm" />
+      </sh-toggle>
+
+      @if (runAfterNeverTriggered()) {
+        <p class="run-after-warning" i18n>
+          The selected job is disabled or does not run automatically, so this job only runs after it when that job is
+          started manually.
+        </p>
+      }
+    }
+  </section>
 }
 
 <div class="form-actions">

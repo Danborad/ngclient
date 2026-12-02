@@ -1,15 +1,26 @@
 import { DatePipe, DecimalPipe, PercentPipe } from '@angular/common';
-import { ChangeDetectionStrategy, Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  DestroyRef,
+  inject,
+  OnDestroy,
+  OnInit,
+  signal,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ShipButton } from '@ship-ui/core/ship-button';
 import { ShipButtonGroup } from '@ship-ui/core/ship-button-group';
 import { ShipCard } from '@ship-ui/core/ship-card';
 import { ShipIcon } from '@ship-ui/core/ship-icon';
 import { ShipProgressBar } from '@ship-ui/core/ship-progress-bar';
-import { defer } from 'rxjs';
+import { defer, finalize } from 'rxjs';
 import LogsLiveComponent from '../about/logs/logs-live/logs-live.component';
 import StatusBarComponent from '../core/components/status-bar/status-bar.component';
 import { StatusBarState } from '../core/components/status-bar/status-bar.state';
 import { resolveStatusText } from '../core/constants/status-states.constant';
+import { getAppName } from '../core/functions/app-name';
 import { ActiveFile, DuplicatiServer } from '../core/openapi';
 import { BytesPipe } from '../core/pipes/byte.pipe';
 import { RelativeTimePipe } from '../core/pipes/relative-time.pipe';
@@ -72,12 +83,19 @@ const OPERATION_CLASSES: Record<string, string> = {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export default class StatusComponent implements OnInit, OnDestroy {
+  /** The name of the application, shown in the texts of the page */
+  appName = getAppName();
+
+  #destroyRef = inject(DestroyRef);
   #statusBarState = inject(StatusBarState);
   #statusPageState = inject(StatusPageState);
   #backupsState = inject(BackupsState);
   #dupServer = inject(DuplicatiServer);
   #bytesPipe = inject(BytesPipe);
   #serverSettings = inject(ServerSettingsService);
+  #stoppingTasks = signal(new Set<number>());
+  #abortingTasks = signal(new Set<number>());
+  stopAllPending = signal(false);
 
   /** The active transfer throttles in bytes per second, or null for a direction that is not throttled */
   throttle = computed(() => {
@@ -103,11 +121,14 @@ export default class StatusComponent implements OnInit, OnDestroy {
   statusData = this.#statusBarState.statusData;
   serverState = this.#statusBarState.serverState;
   clientIsRunning = this.#statusBarState.clientIsRunning;
+  waitingTaskCount = computed(() => this.serverState()?.SchedulerQueueIds?.length ?? 0);
 
   page = this.#statusPageState;
   recentFiles = this.#statusPageState.recentFiles;
   etaData = this.#statusPageState.etaData;
   progressData = this.#statusPageState.progress;
+  stopPending = computed(() => this.#stoppingTasks().has(this.progressData()?.TaskID ?? 0));
+  abortPending = computed(() => this.#abortingTasks().has(this.progressData()?.TaskID ?? 0));
   queue = this.#statusPageState.queue;
   hasSystemStatus = this.#statusPageState.hasSystemStatus;
   machine = this.#statusPageState.machine;
@@ -184,7 +205,7 @@ export default class StatusComponent implements OnInit, OnDestroy {
     return [
       { label: $localize`System total`, color: 'var(--base-7)', points: this.#points((x) => x.machineCpu) },
       {
-        label: hasRunner ? $localize`Server` : $localize`Duplicati`,
+        label: hasRunner ? $localize`Server` : this.appName,
         color: 'var(--primary-8)',
         fill: true,
         points: this.#points((x) => x.serverCpu),
@@ -199,7 +220,7 @@ export default class StatusComponent implements OnInit, OnDestroy {
     const hasRunner = this.hasRunner();
     return [
       {
-        label: hasRunner ? $localize`Server` : $localize`Duplicati`,
+        label: hasRunner ? $localize`Server` : this.appName,
         color: 'var(--success-8)',
         fill: true,
         points: this.#points((x) => x.serverMemory),
@@ -288,15 +309,64 @@ export default class StatusComponent implements OnInit, OnDestroy {
   }
 
   stop() {
-    const taskId = this.progressData()?.TaskID;
-    if (!taskId) return;
-    defer(() => this.#dupServer.postApiV1TaskByTaskidStop({ path: { taskid: taskId } })).subscribe();
+    this.#sendTaskAction('stop');
   }
 
   abort() {
+    this.#sendTaskAction('abort');
+  }
+
+  stopAll() {
+    if (
+      this.#destroyRef.destroyed ||
+      !this.isTaskRunning() ||
+      this.waitingTaskCount() === 0 ||
+      this.stopAllPending() ||
+      this.stopPending() ||
+      this.abortPending()
+    )
+      return;
+
+    this.stopAllPending.set(true);
+    defer(() => this.#dupServer.postApiV1TasksStop({}))
+      .pipe(
+        takeUntilDestroyed(this.#destroyRef),
+        finalize(() => this.stopAllPending.set(false))
+      )
+      .subscribe({ error: () => {} });
+  }
+
+  #sendTaskAction(action: 'stop' | 'abort') {
     const taskId = this.progressData()?.TaskID;
-    if (!taskId) return;
-    defer(() => this.#dupServer.postApiV1TaskByTaskidAbort({ path: { taskid: taskId } })).subscribe();
+    const pendingTasks = action === 'stop' ? this.#stoppingTasks : this.#abortingTasks;
+    if (
+      this.#destroyRef.destroyed ||
+      this.stopAllPending() ||
+      !taskId ||
+      pendingTasks().has(taskId) ||
+      (action === 'stop' && this.#abortingTasks().has(taskId))
+    )
+      return;
+
+    // An old task's response must not release the next task's pending state.
+    pendingTasks.update((tasks) => new Set([...tasks, taskId]));
+    defer(() =>
+      action === 'stop'
+        ? this.#dupServer.postApiV1TaskByTaskidStop({ path: { taskid: taskId } })
+        : this.#dupServer.postApiV1TaskByTaskidAbort({ path: { taskid: taskId } })
+    )
+      .pipe(
+        takeUntilDestroyed(this.#destroyRef),
+        finalize(() =>
+          pendingTasks.update((tasks) => {
+            const remaining = new Set(tasks);
+            remaining.delete(taskId);
+            return remaining;
+          })
+        )
+      )
+      // The interceptor reports HTTP errors; release the guard for retry.
+      .subscribe({ error: () => {} });
   }
 }
 

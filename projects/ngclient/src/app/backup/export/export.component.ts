@@ -18,6 +18,7 @@ import { ConfirmDialogComponent } from '../../core/components/confirm-dialog/con
 import { DuplicatiServer } from '../../core/openapi';
 import { PasswordGeneratorService } from '../../core/services/password-generator.service';
 import { BackupsState } from '../../core/states/backups.state';
+import { SysinfoState } from '../../core/states/sysinfo.state';
 import { getApiBase, getApiConfigHeaders } from '../../core/utils/proxy-config.util';
 
 @Component({
@@ -47,14 +48,21 @@ export default class ExportComponent {
   #router = inject(Router);
   #httpClient = inject(HttpClient);
   #backups = inject(BackupsState);
+  hasExportGlobalSettings = inject(SysinfoState).hasExportGlobalSettings;
 
   isRequiredError = (error: { kind: string }) => error.kind === 'required';
   isMinLengthError = (error: { kind: string }) => error.kind === 'minLength';
   isExporting = signal(false);
-  exportType = signal<'file' | 'cmd'>('file');
   exportedCmd = signal<string | null>(null);
   exportForm = form(
-    signal<{ exportPasswords: boolean; encryption: boolean; password: string | null; repeatPassword: string | null }>({
+    signal<{
+      mode: 'file' | 'cmd';
+      exportPasswords: boolean;
+      encryption: boolean;
+      password: string | null;
+      repeatPassword: string | null;
+    }>({
+      mode: 'file',
       exportPasswords: true,
       encryption: false,
       password: '',
@@ -83,6 +91,7 @@ export default class ExportComponent {
   );
 
   exportFormSignal = this.exportForm().value;
+  exportType = this.exportForm.mode().value;
   encryptionFieldSignal = computed(
     () => (this.exportFormSignal()?.encryption ?? false) && this.exportType() === 'file'
   );
@@ -91,7 +100,7 @@ export default class ExportComponent {
   );
 
   showPassword = signal(false);
-  copiedPassword = signal(false);
+  passwordCopied = signal(false);
   showCopyPassword = signal(false);
   calculatePasswordStrength = computed(() => {
     const form = this.exportFormSignal();
@@ -214,12 +223,13 @@ export default class ExportComponent {
     a.click();
     window.URL.revokeObjectURL(url);
   }
+
   async copyPassword() {
     const pass = this.exportForm.password().value();
 
     await this.#copyToClipboard(pass ?? '');
 
-    this.copiedPassword.set(true);
+    this.passwordCopied.set(true);
   }
 
   async #copyToClipboard(text: string) {
@@ -242,7 +252,7 @@ export default class ExportComponent {
   }
 
   generatePassword() {
-    this.copiedPassword.set(false);
+    this.passwordCopied.set(false);
 
     const newPass = this.#passwordGeneratorService.generate(41);
     this.exportForm.password().value.set(newPass);

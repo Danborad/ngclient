@@ -1,8 +1,24 @@
-<button shButton [class]="alertHistory().length ? 'error' : ''" (click)="toggleAlerts()">
+<button
+  #alertsButton
+  type="button"
+  shButton
+  [class]="alertHistory().length ? 'error' : ''"
+  [attr.aria-label]="alertsLabel"
+  [attr.aria-expanded]="isAlertsOpen()"
+  [shTooltip]="alertsLabel"
+  (click)="toggleAlerts()">
   <sh-icon>info</sh-icon>
 </button>
 
-<button shButton [class]="notifications().length ? 'error' : ''" (click)="toggleNotifications()">
+<button
+  #notificationsButton
+  type="button"
+  shButton
+  [class]="notifications().length ? 'error' : ''"
+  [attr.aria-label]="notificationsLabel"
+  [attr.aria-expanded]="isNotificationsOpen()"
+  [shTooltip]="notificationsLabel"
+  (click)="toggleNotifications()">
   @if (this.notifications().length) {
     <sh-icon>bell-ringing</sh-icon>
   } @else {
@@ -32,13 +48,24 @@
 @if (isNotificationsOpen()) {
   <div class="alert-stream-modal">
     <div class="alert-stream-modal-content">
-      <h6 class="paragraph-20" i18n>
-        Notifications
+      <div class="alert-stream-modal-header">
+        <h6 class="paragraph-20" i18n>
+          Notifications
 
-        <button shButton (click)="toggleNotifications()">
-          <sh-icon>x-circle</sh-icon>
-        </button>
-      </h6>
+          <button
+            type="button"
+            shButton
+            aria-label="Close notifications"
+            i18n-aria-label
+            (click)="closeNotifications()">
+            <sh-icon>x-circle</sh-icon>
+          </button>
+        </h6>
+
+        @if (notifications().length > 1) {
+          <button shButton class="dismiss-all" (click)="dismissAllNotifications()" i18n>Dismiss all</button>
+        }
+      </div>
 
       <div class="alert-stream-modal-list-scroller" #scroller>
         <div class="alert-stream-modal-list">
@@ -52,13 +79,24 @@
 @if (isAlertsOpen()) {
   <div class="alert-stream-modal">
     <div class="alert-stream-modal-content">
-      <h6 class="paragraph-20" i18n>
-        Alerts
+      <div class="alert-stream-modal-header">
+        <h6 class="paragraph-20" i18n>
+          Alerts
 
-        <button shButton (click)="toggleAlerts()">
-          <sh-icon>x-circle</sh-icon>
-        </button>
-      </h6>
+          <button
+            type="button"
+            shButton
+            aria-label="Close alerts"
+            i18n-aria-label
+            (click)="closeAlerts()">
+            <sh-icon>x-circle</sh-icon>
+          </button>
+        </h6>
+
+        @if (alertHistory().length > 1) {
+          <button shButton class="dismiss-all" (click)="dismissAllAlerts()" i18n>Dismiss all</button>
+        }
+      </div>
 
       <div class="alert-stream-modal-list-scroller" #scroller>
         <div class="alert-stream-modal-list">

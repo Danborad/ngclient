@@ -1,5 +1,6 @@
 import { DatePipe } from '@angular/common';
-import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, linkedSignal, signal } from '@angular/core';
+import { disabled, form, FormField } from '@angular/forms/signals';
 import { ActivatedRoute, Router } from '@angular/router';
 import { ShipAlert } from '@ship-ui/core/ship-alert';
 import { ShipButton } from '@ship-ui/core/ship-button';
@@ -9,6 +10,7 @@ import { ShipIcon } from '@ship-ui/core/ship-icon';
 import { ShipRadio } from '@ship-ui/core/ship-radio';
 import { defer, finalize } from 'rxjs';
 import { ConfirmDialogComponent } from '../../../core/components/confirm-dialog/confirm-dialog.component';
+import { getAppName } from '../../../core/functions/app-name';
 import { DuplicatiServer } from '../../../core/openapi';
 import { BytesPipe } from '../../../core/pipes/byte.pipe';
 import { SysinfoState } from '../../../core/states/sysinfo.state';
@@ -16,12 +18,15 @@ import { PurgeFilesState } from '../purge-files.state';
 
 @Component({
   selector: 'app-purge-version-scope',
-  imports: [DatePipe, ShipAlert, ShipButton, ShipCheckbox, ShipIcon, ShipRadio, BytesPipe],
+  imports: [DatePipe, ShipAlert, ShipButton, ShipCheckbox, ShipIcon, ShipRadio, BytesPipe, FormField],
   templateUrl: './version-scope.component.html',
   styleUrl: './version-scope.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export default class PurgeVersionScopeComponent {
+  /** The name of the application, shown in the texts of the page */
+  appName = getAppName();
+
   #state = inject(PurgeFilesState);
   #dupServer = inject(DuplicatiServer);
   #sysinfo = inject(SysinfoState);
@@ -31,13 +36,20 @@ export default class PurgeVersionScopeComponent {
 
   versions = this.#state.versions;
   versionScope = this.#state.versionScope;
+  versionScopeField = form(this.versionScope);
   specificVersions = this.#state.specificVersions;
+  specificVersionsForm = form(
+    linkedSignal(() =>
+      Object.fromEntries(this.versions().map(({ Version }) => [String(Version), this.isVersionSelected(Version)]))
+    )
+  );
   selectedVersion = this.#state.selectedVersion;
   selectedVersionItem = this.#state.selectedVersionItem;
   selectedPathsArray = this.#state.selectedPathsArray;
   performCompact = this.#state.performCompact;
   canSuppressCompact = this.#sysinfo.hasV2PurgeFilesSuppressCompact;
   isPurging = signal(false);
+  compactField = form(this.performCompact, (field) => disabled(field, () => this.isPurging()));
 
   isVersionSelected(version: number) {
     return this.specificVersions().includes(version);

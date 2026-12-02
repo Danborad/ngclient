@@ -552,6 +552,28 @@
         }
       }
     },
+    "/api/v1/backups/temporary": {
+      "get": {
+        "tags": [
+          "Duplicati.Server"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TemporaryBackupDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/backups/import": {
       "post": {
         "tags": [
@@ -1176,6 +1198,37 @@
         }
       }
     },
+    "/api/v1/restore-download/{id}": {
+      "get": {
+        "tags": [
+          "Duplicati.Server"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/v1/serversettings": {
       "get": {
         "tags": [
@@ -1361,6 +1414,45 @@
         }
       }
     },
+    "/api/v1/serverstate/queue-completion-action": {
+      "get": {
+        "tags": [
+          "Duplicati.Server"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueCompletionActionDto"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Duplicati.Server"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueCompletionActionInputDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/v1/systeminfo": {
       "get": {
         "tags": [
@@ -1417,6 +1509,27 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/tasks/stop": {
+      "post": {
+        "tags": [
+          "Duplicati.Server"
+        ],
+        "parameters": [
+          {
+            "name": "abort",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
           }
         }
       }
@@ -1773,6 +1886,16 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "remote-destinations",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
           }
         ],
         "responses": {
@@ -1833,6 +1956,13 @@
           },
           {
             "name": "folder-contents",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "missing-only",
             "in": "query",
             "schema": {
               "type": "boolean"
@@ -2252,6 +2382,35 @@
         }
       }
     },
+    "/api/v1/backup/{id}/skip-next-run": {
+      "post": {
+        "tags": [
+          "Duplicati.Server"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkipNextRunOutputDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/backup/{id}/movedb": {
       "post": {
         "tags": [
@@ -2661,6 +2820,13 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "destination",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3005,6 +3171,35 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TempDiskSpaceResponseDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/report/test-email": {
+      "post": {
+        "tags": [
+          "Duplicati.Server"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestEmailRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestEmailResponseDto"
                 }
               }
             }
@@ -3520,6 +3715,8 @@
           "IsUnencryptedOrPassphraseStored",
           "Metadata",
           "Name",
+          "RunAfterBackupID",
+          "RunAfterCondition",
           "Settings",
           "Sources",
           "Tags",
@@ -3563,6 +3760,13 @@
           },
           "Enabled": {
             "type": "boolean"
+          },
+          "RunAfterBackupID": {
+            "type": "string",
+            "nullable": true
+          },
+          "RunAfterCondition": {
+            "$ref": "#/components/schemas/RunAfterCondition"
           },
           "DBPath": {
             "type": "string",
@@ -3651,6 +3855,13 @@
           "Enabled": {
             "type": "boolean",
             "nullable": true
+          },
+          "RunAfterBackupID": {
+            "type": "string",
+            "nullable": true
+          },
+          "RunAfterCondition": {
+            "$ref": "#/components/schemas/RunAfterCondition"
           },
           "Sources": {
             "type": "array",
@@ -4535,6 +4746,13 @@
           "Exception": {
             "type": "string",
             "nullable": true
+          },
+          "FailedDestinations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -4900,6 +5118,14 @@
             "additionalProperties": {
               "type": "string"
             },
+            "nullable": true
+          },
+          "expand_env_vars": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "global_options": {
+            "type": "string",
             "nullable": true
           }
         },
@@ -5757,6 +5983,23 @@
         },
         "additionalProperties": false
       },
+      "PreloadSettingsPathDto": {
+        "required": [
+          "Exists",
+          "Path"
+        ],
+        "type": "object",
+        "properties": {
+          "Path": {
+            "type": "string",
+            "nullable": true
+          },
+          "Exists": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "PurgeBrokenFilesRequestDto": {
         "required": [
           "BackupId"
@@ -5803,6 +6046,40 @@
         },
         "additionalProperties": false
       },
+      "QueueCompletionAction": {
+        "enum": [
+          "None",
+          "Shutdown",
+          "Reboot",
+          "RunScript"
+        ],
+        "type": "string"
+      },
+      "QueueCompletionActionDto": {
+        "type": "object",
+        "properties": {
+          "PendingAction": {
+            "$ref": "#/components/schemas/QueueCompletionAction"
+          },
+          "SupportedActions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QueueCompletionAction"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "QueueCompletionActionInputDto": {
+        "type": "object",
+        "properties": {
+          "Action": {
+            "$ref": "#/components/schemas/QueueCompletionAction"
+          }
+        },
+        "additionalProperties": false
+      },
       "RefreshTokenInputDto": {
         "type": "object",
         "properties": {
@@ -5824,6 +6101,11 @@
           },
           "IsConnected": {
             "type": "boolean"
+          },
+          "PausedUntil": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
           },
           "IsRegistering": {
             "type": "boolean"
@@ -5951,6 +6233,10 @@
               "nullable": true
             },
             "nullable": true
+          },
+          "download": {
+            "type": "boolean",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -6019,6 +6305,13 @@
           }
         },
         "additionalProperties": false
+      },
+      "RunAfterCondition": {
+        "enum": [
+          "Success",
+          "Always"
+        ],
+        "type": "string"
       },
       "ScheduleDto": {
         "required": [
@@ -6373,6 +6666,15 @@
           "UpdaterState": {
             "$ref": "#/components/schemas/UpdatePollerStates"
           },
+          "UpdateCheckError": {
+            "type": "string",
+            "nullable": true
+          },
+          "UpdateCheckFinished": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
           "UpdateDownloadLink": {
             "type": "string",
             "nullable": true
@@ -6380,6 +6682,9 @@
           "UpdateDownloadProgress": {
             "type": "number",
             "format": "double"
+          },
+          "QueueCompletionAction": {
+            "$ref": "#/components/schemas/QueueCompletionAction"
           },
           "Type": {
             "type": "string",
@@ -6516,6 +6821,20 @@
         },
         "additionalProperties": false
       },
+      "SkipNextRunOutputDto": {
+        "type": "object",
+        "properties": {
+          "Status": {
+            "type": "string",
+            "nullable": true
+          },
+          "NextScheduledRun": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
       "SpecialFolderDto": {
         "required": [
           "ID",
@@ -6583,6 +6902,7 @@
           "CLRVersion",
           "CompressionModules",
           "ConnectionModules",
+          "DatabaseFieldsEncrypted",
           "DataFolder",
           "DefaultOAuthURL",
           "DefaultOAuthURLv2",
@@ -6605,6 +6925,7 @@
           "PasswordPlaceholder",
           "PathSeparator",
           "PowerModeProviders",
+          "PreloadSettingsPaths",
           "RemoteControlDashboardUrl",
           "RemoteControlRegistrationUrl",
           "RemoteLicenseStatus",
@@ -6893,6 +7214,16 @@
           },
           "RemoteLicenseStatus": {
             "$ref": "#/components/schemas/LicenseStatusDto"
+          },
+          "DatabaseFieldsEncrypted": {
+            "type": "boolean"
+          },
+          "PreloadSettingsPaths": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PreloadSettingsPathDto"
+            },
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -7205,6 +7536,87 @@
           "RestoreCacheMax": {
             "type": "integer",
             "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TemporaryBackupDto": {
+        "type": "object",
+        "properties": {
+          "ID": {
+            "type": "string",
+            "nullable": true
+          },
+          "Name": {
+            "type": "string",
+            "nullable": true
+          },
+          "TargetURL": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "TestEmailRequestDto": {
+        "type": "object",
+        "properties": {
+          "Options": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "nullable": true
+            },
+            "nullable": true
+          },
+          "BackupId": {
+            "type": "string",
+            "nullable": true
+          },
+          "IncludeGlobalOptions": {
+            "type": "boolean",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "TestEmailResponseDto": {
+        "required": [
+          "Error",
+          "StatusCode",
+          "Success"
+        ],
+        "type": "object",
+        "properties": {
+          "Success": {
+            "type": "boolean"
+          },
+          "Error": {
+            "type": "string",
+            "nullable": true
+          },
+          "StatusCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "Data": {
+            "$ref": "#/components/schemas/TestEmailResult"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TestEmailResult": {
+        "required": [
+          "Log"
+        ],
+        "type": "object",
+        "properties": {
+          "Log": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true
           }
         },
         "additionalProperties": false

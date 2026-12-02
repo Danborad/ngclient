@@ -63,6 +63,17 @@ describe('backup version deletion confirmation', () => {
     expect(component.allSelected()).toBe(false);
   });
 
+  it('retains the selected version when the table changes its sort column', async () => {
+    const { component } = await setup();
+    expect(component.sortByColumn()).toBe('version');
+    component.toggleSelected(4, null);
+    component.sortByColumn.set('size');
+    expect(component.sortByColumn()).toBe('size');
+    component.sortByColumn.set(null);
+    expect(component.sortByColumn()).toBeNull();
+    expect(component.selectedItems().map((version) => version.Version)).toEqual([4]);
+  });
+
   it('does not prompt or delete when no versions are selected', async () => {
     const { component, open, remove } = await setup();
     component.deleteVersions();
@@ -89,9 +100,9 @@ describe('backup version deletion confirmation', () => {
 
   it.each([true, false])('deletes selected IDs only after confirmation with compact=%s', async (compact) => {
     const { component, open, remove, navigate } = await setup();
-    component.toggleSelected(9, null);
-    component.toggleSelected(0, null);
-    component.performCompact.set(compact);
+    component.versionsForm[2]!.Selected().value.set(true);
+    component.versionsForm[0]!.Selected().value.set(true);
+    component.compactField().value.set(compact);
     component.deleteVersions();
     expect(remove).not.toHaveBeenCalled();
     open.mock.calls[0][1].closed(true);

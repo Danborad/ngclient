@@ -1,3 +1,5 @@
+import { applyEach, form, FormField, max, min } from '@angular/forms/signals';
+import { NullableTextControl } from '../general/nullable-text-control';
 import { KeyboardActionDirective } from '../../core/directives/keyboard-action.directive';
 import {
   ChangeDetectionStrategy,
@@ -6,16 +8,16 @@ import {
   effect,
   inject,
   Injector,
+  linkedSignal,
   signal,
   viewChildren,
 } from '@angular/core';
-import { FormBuilder, FormGroup, FormsModule } from '@angular/forms';
+import { FormBuilder, FormGroup } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { ShipAlert } from '@ship-ui/core/ship-alert';
 import { ShipButton } from '@ship-ui/core/ship-button';
 import { ShipCard } from '@ship-ui/core/ship-card';
 import { ShipDialog } from '@ship-ui/core/ship-dialog';
-import { ShipDivider } from '@ship-ui/core/ship-divider';
 import { ShipFormField } from '@ship-ui/core/ship-form-field';
 import { ShipIcon } from '@ship-ui/core/ship-icon';
 import { ShipMenu } from '@ship-ui/core/ship-menu';
@@ -23,7 +25,8 @@ import { ShipProgressBar } from '@ship-ui/core/ship-progress-bar';
 import { ShipSelect } from '@ship-ui/core/ship-select';
 import { ShipToggle } from '@ship-ui/core/ship-toggle';
 import { ShipToggleCard } from '@ship-ui/core/ship-toggle-card';
-import { IDynamicModule } from '../../core/openapi';
+import { defer, firstValueFrom } from 'rxjs';
+import { DuplicatiServer, IDynamicModule } from '../../core/openapi';
 import { ConnectionStringsState } from '../../core/states/connection-strings.state';
 import { DestinationTypeOption } from '../../core/states/destinationconfig.state';
 import { BackupState } from '../backup.state';
@@ -34,6 +37,7 @@ import {
   secondaryDestinationError,
 } from '../models/backup-form-mappers';
 import { TestState, TestUrl } from '../source-data/target-url-dialog/test-url/test-url';
+import { DestinationSourceToggleComponent } from './destination-source-toggle/destination-source-toggle.component';
 import { DestinationListItemComponent } from './destination-list-item/destination-list-item.component';
 import { DestinationListComponent } from './destination-list/destination-list.component';
 import { getConfigurationByKey, getConfigurationByUrl, getSimplePath } from './destination.config-utilities';
@@ -76,13 +80,15 @@ export type DestinationFormGroupValue = ReturnType<typeof createDestinationFormG
 @Component({
   selector: 'app-destination',
   imports: [
+    FormField,
+    NullableTextControl,
     KeyboardActionDirective,
     SingleDestinationComponent,
     DestinationListComponent,
     DestinationListItemComponent,
+    DestinationSourceToggleComponent,
     TestUrl,
 
-    FormsModule,
     ShipButton,
     ShipFormField,
     ShipMenu,
@@ -90,7 +96,6 @@ export type DestinationFormGroupValue = ReturnType<typeof createDestinationFormG
     ShipDialog,
     ShipAlert,
     ShipCard,
-    ShipDivider,
     ShipProgressBar,
     ShipSelect,
     ShipToggleCard,
@@ -114,8 +119,24 @@ export default class DestinationComponent {
   testStates = signal<TestState[]>([]);
 
   targetUrls = this.#backupState.targetUrls;
+  targetForms = form(this.targetUrls);
   synchronizationMode = secondaryDestinationMode;
-  synchronizationCount = secondaryDestinationCount;
+  synchronizationValues = linkedSignal(() =>
+    this.targetUrls().map((target) => {
+      const count = secondaryDestinationCount(target);
+      return {
+        mode: secondaryDestinationMode(target) as string | null,
+        interval: target.interval ?? '',
+        count: typeof count === 'number' ? count : null,
+      };
+    })
+  );
+  synchronizationForm = form(this.synchronizationValues, (fields) => {
+    applyEach(fields, (row) => {
+      min(row.count, 1);
+      max(row.count, 2147483647);
+    });
+  });
   synchronizationError = secondaryDestinationError;
   hasInvalidSynchronization = computed(() => this.targetUrls().slice(1).some(secondaryDestinationError));
   #synchronizationModes = [
@@ -153,11 +174,15 @@ export default class DestinationComponent {
     this.#backupState.updateTargetSynchronization(index, { options: { ...options, count } });
   }
   targetUrlModel = computed(() => this.targetUrls()[0]?.url ?? null);
-  targetUrlCtrl = signal<string | null>(null);
+  inputForm = form(signal({ targetUrlCtrl: null as string | null }));
+  targetUrlCtrl = this.inputForm.targetUrlCtrl().value;
   targetUrlInitial = signal<string | null>(null);
   currentEditingIndex = signal<number | null>(null);
   targetUrlDialogOpen = signal(false);
   showCustomList = signal(false);
+  /** Which list is shown while a destination is being chosen; specifying one comes first */
+  destinationSource = signal<string | null>('new');
+  showSavedDestinations = computed(() => this.destinations().length > 0 && this.destinationSource() === 'saved');
   isConnectionStringSaved = this.#backupState.isConnectionStringSaved;
 
   destinations = this.#connectionStringsState.destinations;
@@ -257,17 +282,18 @@ export default class DestinationComponent {
       return;
     }
 
-    if (this.showCustomList()) {
-      // Adding new
-      this.#backupState.addTargetUrl(url, null, null);
-      this.showCustomList.set(false);
-      this.isAddingNew.set(false);
-    } else {
-      // Setting primary or fallback append (less likely used path but preserved for safety)
-      this.#backupState.addTargetUrl(url, null, null);
-      this.showCustomList.set(false);
-      this.isAddingNew.set(false);
-    }
+    this.#backupState.addTargetUrl(url, null, null);
+    this.#rememberChosen();
+    this.showCustomList.set(false);
+    this.isAddingNew.set(false);
+  }
+
+  /** The destinations chosen from the lists during this visit to the step, newest last; Go back returns from these to the list */
+  #chosenHere: string[] = [];
+
+  #rememberChosen() {
+    const key = this.targetUrls().at(-1)?.uiKey;
+    if (key) this.#chosenHere.push(key);
   }
 
   // Sync test states with target urls length
@@ -301,6 +327,7 @@ export default class DestinationComponent {
       this.showCustomList.set(false);
       this.isAddingNew.set(false);
     }
+    this.#rememberChosen();
   }
 
   toggleCustomList() {
@@ -356,15 +383,49 @@ export default class DestinationComponent {
     this.#backupState.toggleSaveConnectionString(index);
   }
 
+  /**
+   * Steps back one level at a time: out of adding a destination or changing a destination's type, then from a
+   * destination chosen during this visit to the list it was chosen from, and only then to the previous step.
+   */
   goBack() {
+    const targets = this.targetUrls();
+    const choosing = this.isAddingNew() || this.showCustomList() || this.currentEditingIndex() !== null;
+    if (choosing && targets.length > 0) {
+      this.closeCustomList();
+      return;
+    }
+
+    const lastIndex = targets.length - 1;
+    if (lastIndex >= 0 && targets[lastIndex].uiKey === this.#chosenHere.at(-1)) {
+      this.#chosenHere.pop();
+      this.removeDestination(lastIndex);
+      if (lastIndex > 0) this.startAddingNew();
+      return;
+    }
+
     this.#router.navigate(['source-data'], { relativeTo: this.#route.parent });
   }
 
   isAdvancing = signal(false);
+  databaseChoice = signal<{ url: string; path: string } | null>(null);
+  databaseLookupError = signal(false);
+
+  cancelDatabaseChoice() {
+    this.databaseChoice.set(null);
+  }
+
+  chooseDatabase(reuse: boolean) {
+    const choice = this.databaseChoice();
+    this.databaseChoice.set(null);
+    if (!choice || !this.isNew() || this.targetUrls()[0]?.url !== choice.url) return;
+    this.#backupState.reusedDatabase.set(reuse ? choice : null);
+    this.#navigateToNext();
+  }
 
   async next() {
-    if (this.isAdvancing() || this.hasInvalidSynchronization()) return;
+    if (this.isAdvancing() || this.databaseChoice() || this.hasInvalidSynchronization()) return;
     this.isAdvancing.set(true);
+    this.databaseLookupError.set(false);
     try {
       const isNew = this.#backupState.isNew();
 
@@ -396,6 +457,28 @@ export default class DestinationComponent {
         }
       }
 
+      if (this.#backupState.isSyncMode()) {
+        this.#navigateToNext();
+        return;
+      }
+
+      const url = this.targetUrls()[0]?.url;
+      const id = this.backupId();
+      if (!url) return;
+      try {
+        const database = await firstValueFrom(
+          defer(() => this.injector.get(DuplicatiServer).postApiV1RemoteoperationDbpath({ body: { path: url } }))
+        );
+        if (!this.isNew() || this.backupId() !== id || this.targetUrls()[0]?.url !== url) return;
+        if (database.Exists && database.Path) {
+          this.databaseChoice.set({ url, path: database.Path });
+          return;
+        }
+        this.#backupState.reusedDatabase.set(null);
+      } catch {
+        this.databaseLookupError.set(true);
+        return;
+      }
       this.#navigateToNext();
     } finally {
       this.isAdvancing.set(false);

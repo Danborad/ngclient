@@ -12,12 +12,14 @@
       [multiSelect]="true"
       [startingPath]="getPath()"
       [showFiles]="true"
+      [showHiddenNodes]="previewAttributes().length > 0"
+      [excludedAttributes]="previewAttributes()"
       [showUnrootedSources]="true"
       [enableIncludePicker]="true"
       (includePick)="openIncludePicker($event)"
       [backupId]="backupId">
       <label for="path" i18n>Folder path</label>
-      <input type="text" id="path" i18n-placeholder placeholder="Path" appNullableText [formField]="sourceForm.path" />
+      <input type="text" id="path" i18n-placeholder placeholder="Path" appNullableText [formField]="sourcePathField" />
     </app-file-tree>
 
     <div class="form-actions">
@@ -42,7 +44,7 @@
     </div>
     <app-toggle-card [disableToggle]="true">
       <ng-container title>
-        <span i18n>Paths</span>
+        <span i18n>Source paths</span>
         <div class="spacer"></div>
         @if (!bulkPathEditMode()) {
           @if (isLocalDiskSupported()) {
@@ -74,7 +76,7 @@
         </sh-menu>
       </ng-container>
       @if (!bulkPathEditMode()) {
-        <p description i18n>Manually add a path.</p>
+        <p description i18n>Content that is included in the backup</p>
       } @else {
         <p description i18n>Edit paths as text, one per line.</p>
       }
@@ -85,10 +87,9 @@
             <textarea
               wrap="off"
               class="bulk-textarea"
-              [(ngModel)]="bulkPaths"
-              [ngModelOptions]="{ updateOn: 'blur', standalone: true }"
+              [formField]="bulkPathsForm"
               rows="10"
-              (ngModelChange)="savePathBulkEdit()"></textarea>
+              (blur)="savePathBulkEdit()"></textarea>
           </sh-form-field>
         } @else {
           @for (path of nonFilterPaths(); track $index) {
@@ -112,34 +113,41 @@
                 </button>
               } @else {
                 @if (path.startsWith('@')) {
-                  <sh-chip>
-                    <img class="provider-icon" [src]="getBackendIcon(path)" alt="Provider icon" />
-                    {{ getRemotePathDisplayName(path) }}
-                  </sh-chip>
-                  @if (path.includes('|office365://') || path.includes('|googleworkspace://')) {
-                    <button
-                      shButton
-                      type="button"
-                      class="small"
-                      (click)="openCustomRemoteCounts(path)"
-                      i18n-title
-                      title="Show item counts">
-                      <sh-icon>info</sh-icon>
-                    </button>
-                  }
-                  @if (path.includes('|office365://') || path.includes('|googleworkspace://')) {
-                    <button
-                      shButton
-                      type="button"
-                      class="small"
-                      (click)="openCustomRemotePermissions(path)"
-                      i18n-title
-                      title="Check permissions">
-                      <sh-icon>shield-check</sh-icon>
-                    </button>
-                  }
+                  @let remoteLocation = getRemotePathLocation(path);
+                  <span class="source-path-label">
+                    <span class="source-path-icon" aria-hidden="true">
+                      <img class="provider-icon" [src]="getBackendIcon(path)" alt="" />
+                    </span>
+                    <span class="source-path-texts">
+                      <span class="source-path-text"
+                        ><strong class="source-path-shortcut">{{ getRemotePathDisplayName(path) }}</strong></span
+                      >
+                      @if (remoteLocation) {
+                        <span class="source-path-text source-path-resolved" [title]="remoteLocation">{{
+                          remoteLocation
+                        }}</span>
+                      }
+                    </span>
+                  </span>
                 } @else {
-                  <span class="source-path-text" [title]="path">{{ path }}</span>
+                  @let resolvedPath = resolvedShortcutPath(path);
+                  @let pathIcon = sourcePathIcon(path);
+                  <span class="source-path-label">
+                    <span class="source-path-icon" aria-hidden="true">
+                      <sh-icon class="primary">{{ pathIcon.icon }}</sh-icon>
+                      @if (pathIcon.badge) {
+                        <sh-icon class="icon-badge primary">{{ pathIcon.badge.icon }}</sh-icon>
+                      }
+                    </span>
+                    <span class="source-path-texts">
+                      @let displayParts = displayPathParts(path);
+                      <!-- Kept on one line: the text is white-space: pre-wrap -->
+                      <span class="source-path-text" [title]="path">@if (displayParts) {<strong class="source-path-shortcut">{{ displayParts.name }}</strong>}{{ displayParts?.rest ?? path }}</span>
+                      @if (resolvedPath) {
+                        <span class="source-path-text source-path-resolved" [title]="resolvedPath">({{ resolvedPath }})</span>
+                      }
+                    </span>
+                  </span>
                   @if (isPickedFolder(path)) {
                     <button
                       shButton
@@ -185,7 +193,7 @@
 
     <app-toggle-card [disableToggle]="true">
       <ng-container title i18n>Exclude</ng-container>
-      <p description i18n>Choose if there’s any files you want to exclude.</p>
+      <p description i18n>Choose any files you want to exclude.</p>
 
       <sh-toggle
         class="raised primary"
@@ -197,12 +205,31 @@
 
       @if (filesLargerThan()) {
         <div class="row-inputs">
-          <app-size
-            [ngModel]="filesLargerThan()"
-            [ngModelOptions]="{ standalone: true }"
-            (ngModelChange)="updateFilesLargerThan($event)"></app-size>
+          <app-size [formField]="filesLargerThanField" (sizeChange)="updateFilesLargerThan($event)"></app-size>
         </div>
       }
+
+      <section class="attribute-exclusions">
+        <div class="attribute-exclusions-header">
+          <span class="attribute-exclusions-title" i18n>File attributes</span>
+          <button shButton type="button" class="small" (click)="editAttributeExclusions()" i18n>
+            <sh-icon>pencil</sh-icon>
+            Edit
+          </button>
+        </div>
+        @if (attributeExclusions().length) {
+          <p>
+            <span i18n>Excluded attributes:</span>
+            {{ attributeExclusions().join(', ') }}
+          </p>
+        } @else {
+          <p i18n>No attribute exclusions configured.</p>
+        }
+        <p class="attribute-exclusions-note" i18n>
+          The tree marks exclusions by Hidden, System and Temporary attributes. Other attribute flags and remote sources
+          are not previewed.
+        </p>
+      </section>
     </app-toggle-card>
   </div>
 </form>

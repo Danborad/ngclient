@@ -15,6 +15,7 @@ describe('backup save lifecycle', () => {
   let state: BackupState;
   let response: Subject<any>;
   let connection: Subject<any>;
+  const open = vi.fn((_component: unknown, _options: { closed: (confirmed: boolean) => void }) => {});
   const create = vi.fn();
   const update = vi.fn();
   const saveConnection = vi.fn();
@@ -35,8 +36,8 @@ describe('backup save lifecycle', () => {
       providers: [
         BackupState,
         { provide: Router, useValue: { navigate } },
-        { provide: SysinfoState, useValue: { systemInfo: signal(null) } },
-        { provide: ShipDialogService, useValue: { open: vi.fn() } },
+        { provide: SysinfoState, useValue: { systemInfo: signal(null), hasBackupRunAfter: signal(false) } },
+        { provide: ShipDialogService, useValue: { open } },
         { provide: DuplicatiServer, useValue: { postApiV1Backups: create, putApiV1BackupById: update } },
         { provide: ServerSettingsService, useValue: {} },
         { provide: TimespanLiteralsService, useValue: { fromString: () => null } },
@@ -46,7 +47,7 @@ describe('backup save lifecycle', () => {
     state = TestBed.inject(BackupState);
     state.backupId.set('new');
     state.generalForm.patchValue({ name: 'Original name', encryption: '-' });
-    state.sourceDataForm.controls.path.setValue('/source/');
+    state.sourcePath.set('/source/');
     state.scheduleForm.autoRun().value.set(false);
     state.setTargetUrl('file:///backup');
     TestBed.tick();
@@ -55,6 +56,61 @@ describe('backup save lifecycle', () => {
     TestBed.resetTestingModule();
     response.complete();
     connection.complete();
+  });
+
+  it('sends a chosen existing database only for the matching new destination', () => {
+    state.reusedDatabase.set({ url: 'file:///backup', path: '/shared.sqlite' });
+    state.submit();
+    expect(create.mock.calls[0][0].body.Backup.DBPath).toBe('/shared.sqlite');
+    expect(create.mock.calls[0][0].query).toEqual({ existingdb: true });
+    response.next({ ID: '42' });
+    state.setTargetUrl('file:///other');
+    state.submit();
+    expect(create.mock.calls[1][0].body.Backup.DBPath).toBeUndefined();
+    expect(create.mock.calls[1][0].query).toBeUndefined();
+  });
+
+  it('does not reuse a versioned database after switching the new job to Sync', () => {
+    state.reusedDatabase.set({ url: 'file:///backup', path: '/shared.sqlite' });
+    state.operationType.set('Sync');
+    state.submit();
+    expect(create.mock.calls[0][0].body.Backup.DBPath).toBeUndefined();
+    expect(create.mock.calls[0][0].query).toBeUndefined();
+  });
+
+  it('asks before creating an unencrypted remote backup and permits cancellation or explicit confirmation', () => {
+    state.setTargetUrl('s3://bucket/backup');
+    state.submit();
+    state.submit();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(create).not.toHaveBeenCalled();
+    open.mock.calls[0][1].closed(false);
+    expect(create).not.toHaveBeenCalled();
+    state.submit();
+    open.mock.calls[1][1].closed(true);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not use a confirmation for a destination that was replaced while the dialog was open', () => {
+    state.setTargetUrl('s3://bucket/first');
+    state.submit();
+    expect(open).toHaveBeenCalledOnce();
+    state.setTargetUrl('s3://bucket/second');
+    open.mock.calls[0][1].closed(true);
+    expect(create).not.toHaveBeenCalled();
+    state.submit();
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['edit', 'encrypted', 'sync'])('does not prompt for %s saves', (kind) => {
+    state.setTargetUrl('s3://bucket/backup');
+    if (kind === 'edit') state.backupId.set('42');
+    if (kind === 'encrypted')
+      state.generalForm.patchValue({ encryption: 'aes', password: 'secret', repeatPassword: 'secret' });
+    if (kind === 'sync') state.operationType.set('Sync');
+    state.submit();
+    expect(open).not.toHaveBeenCalled();
+    expect(kind === 'edit' ? update : create).toHaveBeenCalledOnce();
   });
 
   it('allows only one save while pending, and exits only once', () => {
@@ -72,7 +128,7 @@ describe('backup save lifecycle', () => {
     state.toggleSaveConnectionString(0);
     state.submit(true);
     state.generalForm.controls.name.setValue('Edited while waiting');
-    state.sourceDataForm.controls.path.setValue('/later/');
+    state.sourcePath.set('/later/');
     connection.next({ Data: { ID: 8 } });
     connection.complete();
     expect(create.mock.calls[0][0].body.Backup).toMatchObject({

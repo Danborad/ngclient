@@ -28,9 +28,16 @@ export type TreeNode = TreeNodeDto & {
 };
 
 export type FileTreeNode = TreeNode & {
+  /** Display-only grouping of individually backed-up roots; never a restore path. */
+  restoreGroupPaths?: readonly string[];
+  restoreGroupPath?: string;
   children: FileTreeNode[];
+  /** Local source attribute exclusion, separate from path-filter selection. */
+  attributeExclusion?: string;
   evalState: TreeEvalEnum;
   isIndeterminate: boolean;
+  /** A backed-up folder with an explicitly excluded path somewhere below it. */
+  hasExcludedDescendants?: boolean;
   isSearchMatch?: boolean;
   isGenerated?: boolean;
   hasChildrenInSearch?: boolean;

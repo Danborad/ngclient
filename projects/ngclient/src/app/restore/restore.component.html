@@ -1,6 +1,6 @@
 <app-status-bar />
 
-<section>
+<section appPreserveListFocus>
   <h2 i18n>Where do you want to restore from?</h2>
 
   @defer (when !backupsLoading()) {
@@ -23,7 +23,7 @@
         </sh-form-field>
       }
 
-      @for (backup of filteredBackups(); track $index) {
+      @for (backup of filteredBackups(); track backup.Backup.ID ?? backup) {
         <sh-card appKeyboardAction role="link" class="type-a actionable" [routerLink]="['/restore', backup.Backup.ID]">
           <img src="assets/images/folder.png" alt="" width="48px" />
 
@@ -35,10 +35,37 @@
             </p>
           </div>
 
-          <button shButton tabindex="-1" i18n>
-            Restore
-            <sh-icon>arrow-right</sh-icon>
-          </button>
+          @let targets = secondaryTargets(backup.Backup);
+          <div class="restore-action" [class.split]="targets.length">
+            <button shButton tabindex="-1" i18n>
+              Restore
+              <sh-icon>arrow-right</sh-icon>
+            </button>
+
+            @if (targets.length) {
+              <sh-menu class="secondary-menu" (click)="$event.stopPropagation()">
+                <button
+                  shButton
+                  type="button"
+                  [disabled]="copyingDestination()"
+                  aria-label="Restore from a secondary destination"
+                  i18n-aria-label
+                  i18n-title
+                  title="Restore from a secondary destination">
+                  <sh-icon>caret-down</sh-icon>
+                </button>
+
+                <ng-container menu>
+                  <span class="menu-header" i18n>Restore from a secondary destination</span>
+                  @for (destination of targets; track destination.UrlKey) {
+                    <button type="button" (click)="restoreFromDestination(backup.Backup.ID, destination.UrlKey)">
+                      {{ destinationName(destination.TargetUrl) }}
+                    </button>
+                  }
+                </ng-container>
+              </sh-menu>
+            }
+          </div>
         </sh-card>
       } @empty {
         <div class="no-matches" i18n>No backups match "{{ searchTerm() }}"</div>
@@ -81,4 +108,38 @@
       <sh-icon>play-circle</sh-icon>
     </button>
   </sh-card>
+
+  @if (restoreDrafts().length) {
+    <sh-divider i18n>Or continue a direct restore</sh-divider>
+
+    @for (draft of restoreDrafts(); track draft.id) {
+      <sh-card
+        appKeyboardAction
+        role="link"
+        class="type-a actionable restore-draft"
+        [routerLink]="['/restore-draft', draft.id]">
+        <img src="assets/images/backup.png" alt="" width="48px" />
+        <div class="text">
+          <h3>{{ draft.name ?? draft.targetUrl ?? draft.id }}</h3>
+          @if (draft.name && draft.targetUrl) {
+            <p>{{ draft.targetUrl }}</p>
+          }
+        </div>
+
+        <button
+          shButton
+          type="button"
+          class="small dismiss-draft"
+          aria-label="Dismiss"
+          i18n-aria-label
+          (click)="$event.stopPropagation(); dismissRestoreDraft(draft.id)">
+          <sh-icon>x-circle</sh-icon>
+        </button>
+        <button shButton tabindex="-1" i18n>
+          Continue
+          <sh-icon>arrow-right</sh-icon>
+        </button>
+      </sh-card>
+    }
+  }
 </section>

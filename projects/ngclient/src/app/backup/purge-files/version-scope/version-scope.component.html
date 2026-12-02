@@ -1,12 +1,12 @@
 @if (canSuppressCompact()) {
   <sh-alert color="primary" i18n>
-    When removing files from a backup, Duplicati will add a new backup version without the removed files, and then
-    remove the existing one. If compacting is enabled, Duplicati can reclaim unused space afterwards. This process
+    When removing files from a backup, {{ appName }} will add a new backup version without the removed files, and then
+    remove the existing one. If compacting is enabled, {{ appName }} can reclaim unused space afterwards. This process
     cannot be reverted.
   </sh-alert>
 } @else {
   <sh-alert color="primary" i18n>
-    When removing files from a backup, Duplicati will add a new backup version without the removed files, and then
+    When removing files from a backup, {{ appName }} will add a new backup version without the removed files, and then
     remove the existing one. After this, a compaction will remove any data that is no longer needed. This process cannot
     be reverted.
   </sh-alert>
@@ -16,38 +16,32 @@
   <p i18n>Choose which versions to remove the selected files from:</p>
 
   <div class="radios">
-    <sh-radio
-      class="primary raised"
-      [checked]="versionScope() === 'all'"
-      (checkedChange)="versionScope.set('all')"
-      i18n>
+    <sh-radio class="primary raised" i18n>
       All versions
+      <input type="radio" value="all" [formField]="versionScopeField" />
     </sh-radio>
 
-    <sh-radio
-      class="primary raised"
-      [checked]="versionScope() === 'current'"
-      (checkedChange)="versionScope.set('current')"
-      i18n>
+    <sh-radio class="primary raised" i18n>
       Active version ({{ selectedVersionItem()?.Time | date: 'medium' }})
+      <input type="radio" value="current" [formField]="versionScopeField" />
     </sh-radio>
 
-    <sh-radio
-      class="primary raised"
-      [checked]="versionScope() === 'specific'"
-      (checkedChange)="versionScope.set('specific')"
-      i18n>
+    <sh-radio class="primary raised" i18n>
       Specific versions
+      <input type="radio" value="specific" [formField]="versionScopeField" />
     </sh-radio>
   </div>
 
   @if (versionScope() === 'specific') {
     <div class="versions-list">
       @for (version of versions(); track version.Version) {
-        <sh-checkbox
-          class="primary raised"
-          [checked]="isVersionSelected(version.Version)"
-          (checkedChange)="toggleVersion(version.Version, $event)">
+        <sh-checkbox class="primary raised">
+          <input
+            type="checkbox"
+            [attr.aria-label]="version.Version"
+            [formField]="specificVersionsForm[version.Version]!"
+            (keydown.space)="$event.stopPropagation()"
+            (change)="toggleVersion(version.Version, specificVersionsForm[version.Version]!().value())" />
           <span class="version">
             {{ version.Version }}: {{ version.Time | date: 'medium' }}
             @if (version.FileSizes) {
@@ -63,8 +57,9 @@
   }
 
   @if (canSuppressCompact()) {
-    <sh-checkbox class="primary raised" [(checked)]="performCompact" [disabled]="isPurging()" i18n>
+    <sh-checkbox class="primary raised" i18n>
       Compact afterwards
+      <input type="checkbox" [formField]="compactField" />
     </sh-checkbox>
   }
 </div>

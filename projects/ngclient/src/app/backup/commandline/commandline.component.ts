@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, signal } from '@angular/core';
-import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { FormBuilder, FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { FormBuilder } from '@angular/forms';
+import { form, FormField, provideSignalFormsConfig } from '@angular/forms/signals';
+import { compatForm, NG_STATUS_CLASSES } from '@angular/forms/signals/compat';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { defer } from 'rxjs';
 import { ShipTooltip } from '@ship-ui/core/ship-tooltip';
@@ -18,17 +20,19 @@ import { BackupState } from '../backup.state';
 import { FiltersComponent } from '../components/filters/filters.component';
 import { OptionsListComponent } from '../options/options-list/options-list.component';
 import { CommandlineService } from './commandline.service';
+import { NullableTextControl } from '../general/nullable-text-control';
 
 const fb = new FormBuilder();
 
 @Component({
   selector: 'app-commandline',
   imports: [
-    FormsModule,
+    FormField,
+    NullableTextControl,
     StatusBarComponent,
     OptionsListComponent,
     FiltersComponent,
-    ReactiveFormsModule,
+
     RouterLink,
     ShipFormField,
     ShipButton,
@@ -41,7 +45,7 @@ const fb = new FormBuilder();
   templateUrl: './commandline.component.html',
   styleUrl: './commandline.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  providers: [BackupState],
+  providers: [BackupState, provideSignalFormsConfig({ classes: NG_STATUS_CLASSES })],
 })
 export default class CommandlineComponent {
   #backupState = inject(BackupState);
@@ -61,39 +65,34 @@ export default class CommandlineComponent {
   optionsForm = this.#backupState.optionsForm;
 
   standardFields = fb.group({
-    'backup-id': fb.control(''),
     'backup-name': fb.control(''),
     dbpath: fb.control(''),
-    filters: fb.array<string>([]),
   });
 
-  baseCmdForm = fb.group({
-    command: fb.control('backup'),
-    targetUrl: fb.control(''),
-    arguments: fb.control(''),
+  commandModel = signal<{ command: string | null; targetUrl: string | null; arguments: string | null }>({
+    command: 'backup',
+    targetUrl: '',
+    arguments: '',
   });
+  commandFields = form(this.commandModel);
+  metadataFields = compatForm(signal(this.standardFields.controls));
+  backupIdField = form(signal<string | null>(''));
 
   // The backup sources, which are the arguments of the backup command only
   #sources = '';
 
   // Other commands take other arguments, test takes a number of samples (duplicati#4082),
   // so the sources are only kept while they are unchanged and the command is backup
-  #commandChanges = this.baseCmdForm.controls.command.valueChanges.pipe(takeUntilDestroyed()).subscribe((command) => {
-    const args = this.baseCmdForm.controls.arguments;
-    if (command !== 'backup' && args.value === this.#sources) args.setValue('');
-    else if (command === 'backup' && args.value === '') args.setValue(this.#sources);
-  });
+  updateCommandArguments(command: string | null) {
+    const args = this.commandFields.arguments().value;
+    if (command !== 'backup' && args() === this.#sources) args.set('');
+    else if (command === 'backup' && args() === '') args.set(this.#sources);
+  }
 
   finishedLoading = this.#backupState.finishedLoading;
   backupId = this.#backupState.backupId;
   filters = signal<string[]>([]);
   settings = this.#backupState.settings;
-
-  updateFilters(newFilters: string[]) {
-    this.standardFields.controls.filters.clear();
-    newFilters.forEach((f) => this.standardFields.controls.filters.push(fb.control(f)));
-    this.filters.set(newFilters);
-  }
 
   #e = effect(() => {
     const backupId = this.#routeParamsSignal()?.['id'];
@@ -125,22 +124,14 @@ export default class CommandlineComponent {
   }
 
   mapStandardFieldsToForm(backup: BackupDto) {
+    this.backupIdField().value.set(backup.ID);
     this.standardFields.patchValue({
       dbpath: backup.DBPath,
-      'backup-id': backup.ID,
       'backup-name': backup.Name,
     });
 
-    this.standardFields.controls.filters.clear();
-    if (backup.Filters && backup.Filters.length) {
-      const filterValues = backup.Filters.map((x) => `${x.Include ? '' : '-'}${x.Expression}`);
-      filterValues.forEach((f) => {
-        this.standardFields.controls.filters.push(fb.control(f));
-      });
-      this.filters.set(filterValues);
-    } else {
-      this.filters.set([]);
-    }
+    const filterValues = (backup.Filters ?? []).map((filter) => (filter.Include ? '' : '-') + filter.Expression);
+    this.filters.set(filterValues);
   }
 
   submit() {
@@ -150,19 +141,19 @@ export default class CommandlineComponent {
   #submit() {
     this.isSubmitting.set(true);
     const stateId = this.updateUrl();
-    const baseCmd = this.baseCmdForm.value;
+    const baseCmd = this.commandModel();
     const targetUrl = baseCmd.targetUrl ?? '';
     const baseArgs = (baseCmd.arguments ?? '').split('\n') ?? [];
     const args = [targetUrl, ...baseArgs].filter((x) => x.length > 0);
     const stdForm = this.standardFields.value;
-    const filters = stdForm.filters ?? ([] as string[]);
+    const filters = this.filters();
 
     const command = [
       baseCmd.command!,
       ...args,
       `--backup-name=${stdForm['backup-name']}`,
       `--dbpath=${stdForm.dbpath}`,
-      `--backup-id=${stdForm['backup-id']}`,
+      `--backup-id=${this.backupIdField().value()}`,
       ...filters.filter((x) => x).map((x) => (x!.startsWith('-') ? `--exclude=${x?.slice(1)}` : `--include=${x}`)),
       ...this.#backupState
         .mapFormsToSettings(['backup-id', 'backup-name', 'dbpath'])
@@ -194,26 +185,27 @@ export default class CommandlineComponent {
     if (!targetBaseUrl) return;
 
     this.#sources = backup.Sources?.join('\n') ?? '';
-    this.baseCmdForm.patchValue({
-      targetUrl: targetBaseUrl ?? '',
-      arguments: this.baseCmdForm.value.command === 'backup' ? this.#sources : '',
-    });
+    this.commandModel.update((model) => ({
+      ...model,
+      targetUrl: targetBaseUrl,
+      arguments: model.command === 'backup' ? this.#sources : '',
+    }));
   }
 
   updateUrl() {
-    const baseCmd = this.baseCmdForm.value;
+    const baseCmd = this.commandModel();
     const stdForm = this.standardFields.value;
-    const filters = stdForm.filters ?? [];
+    const filters = this.filters();
     const options = this.settings();
 
     const stateId = this.#commandlineService.saveState({
       command: baseCmd.command!,
       targetUrl: baseCmd.targetUrl!,
       arguments: baseCmd.arguments!,
-      backupId: stdForm['backup-id']!,
+      backupId: this.backupIdField().value()!,
       backupName: stdForm['backup-name']!,
       dbpath: stdForm.dbpath!,
-      filters: filters as string[],
+      filters,
       options: options,
     });
 
@@ -236,24 +228,20 @@ export default class CommandlineComponent {
 
     if (!state) return;
 
-    this.baseCmdForm.patchValue({
+    this.commandModel.set({
       command: state.command,
       targetUrl: state.targetUrl,
       arguments: state.arguments,
     });
 
+    this.backupIdField().value.set(state.backupId);
     this.standardFields.patchValue({
-      'backup-id': state.backupId,
       'backup-name': state.backupName,
       dbpath: state.dbpath,
     });
 
     // Handle filters
     if (state.filters) {
-      this.standardFields.controls.filters.clear();
-      state.filters.forEach((f: string) => {
-        this.standardFields.controls.filters.push(fb.control(f));
-      });
       this.filters.set(state.filters);
     }
 

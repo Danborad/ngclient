@@ -1,4 +1,4 @@
-import { expect, test as base, type Page, type Request, type Route, type WebSocketRoute } from '@playwright/test';
+import { test as base, expect, type Page, type Request, type Route, type WebSocketRoute } from '@playwright/test';
 
 export const sessionNonceKey = 'refreshNonce';
 export const persistentNonceKey = 'v1:persist:duplicati:refreshNonce';
@@ -6,11 +6,14 @@ export const persistentNonceKey = 'v1:persist:duplicati:refreshNonce';
 async function setupAuthentication(
   page: Page,
   initialBackups: unknown[],
-  initialServerSettings: Record<string, string>
+  initialServerSettings: Record<string, string>,
+  extraApiExtensions: string[] = [],
+  powerModeProviders: string[] = []
 ) {
   const loginRequests: Route[] = [];
   const refreshRequests: Route[] = [];
   const settingsRequests: Route[] = [];
+  const uiSettings: Record<string, string> = {};
   const requests: Request[] = [];
   const unexpectedRequests: string[] = [];
   const socketTokens: string[] = [];
@@ -57,12 +60,14 @@ async function setupAuthentication(
         { ID: 'Europe/Copenhagen', DisplayName: '(UTC+01:00) Central European Time', CurrentUTCOffset: '01:00:00' },
         { ID: 'America/New_York', DisplayName: 'Eastern Time', CurrentUTCOffset: '-05:00:00' },
       ],
+      PowerModeProviders: powerModeProviders,
       APIExtensions: [
         'v1:websocket',
         'v1:websocket:authenticate',
         'v1:subscribe:backuplist',
         'v1:subscribe:notifications',
         'v1:subscribe:remotecontrol',
+        ...extraApiExtensions,
       ],
     },
     '/api/v1/systeminfo/filtergroups': { FilterGroups: {} },
@@ -77,6 +82,11 @@ async function setupAuthentication(
     const request = route.request();
     const endpoint = new URL(request.url()).pathname;
     requests.push(request);
+    if (endpoint === '/api/v1/uisettings/ngclient' && ['GET', 'PATCH'].includes(request.method())) {
+      if (request.method() === 'PATCH') Object.assign(uiSettings, request.postDataJSON());
+      await route.fulfill({ json: uiSettings });
+      return;
+    }
     if (request.method() === 'POST' && endpoint === '/api/v1/auth/login') {
       loginRequests.push(route);
       return;
@@ -173,6 +183,7 @@ async function setupAuthentication(
     loginRequests,
     refreshRequests,
     settingsRequests,
+    uiSettings,
     requests,
     unexpectedRequests,
     socketTokens,
@@ -192,11 +203,21 @@ export const test = base.extend<{
   authenticatedPage: Page;
   initialBackups: unknown[];
   initialServerSettings: Record<string, string>;
+  extraApiExtensions: string[];
+  powerModeProviders: string[];
 }>({
   initialBackups: [[], { option: true }],
   initialServerSettings: [{}, { option: true }],
-  serverApi: async ({ page, initialBackups, initialServerSettings }, use) => {
-    const api = await setupAuthentication(page, initialBackups, initialServerSettings);
+  extraApiExtensions: [[], { option: true }],
+  powerModeProviders: [[], { option: true }],
+  serverApi: async ({ page, initialBackups, initialServerSettings, extraApiExtensions, powerModeProviders }, use) => {
+    const api = await setupAuthentication(
+      page,
+      initialBackups,
+      initialServerSettings,
+      extraApiExtensions,
+      powerModeProviders
+    );
     await use(api);
     expect(api.unexpectedRequests, 'Unexpected API or WebSocket requests').toEqual([]);
     expect(api.pageErrors, 'Unhandled browser errors').toEqual([]);

@@ -1,3 +1,4 @@
+import { NullableTextControl } from '../../../backup/general/nullable-text-control';
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import {
   afterNextRender,
@@ -11,10 +12,11 @@ import {
   input,
   output,
   signal,
+  TemplateRef,
   viewChild,
 } from '@angular/core';
 import { rxResource } from '@angular/core/rxjs-interop';
-import { FormsModule } from '@angular/forms';
+import { form, FormField } from '@angular/forms/signals';
 import { ShipAlert } from '@ship-ui/core/ship-alert';
 import { ShipTooltip } from '@ship-ui/core/ship-tooltip';
 import { ShipButton } from '@ship-ui/core/ship-button';
@@ -44,9 +46,15 @@ import { evaluateFileTreeFilters } from './file-tree-filter-matcher';
 import { isFolderPath } from './file-tree-path-utils';
 import { findIncludePickContaining, findIncludePicks, toggleInIncludePick } from './include-pick';
 import { BackupSettings, PagedListResult, FileTreeListingService } from './file-tree-listing.service';
+import { TREE_NODE_BADGES, TreeNodeBadge, treeNodeBadgeForKind } from './tree-node-badges';
 export type { BackupSettings } from './file-tree-listing.service';
 
-import { buildSearchResultTree, sortFileTreeNodes } from './file-tree.presentation';
+import {
+  buildRestoreFileGroups,
+  buildSearchResultTree,
+  sortFileTreeNodes,
+  toggleRestoreFileGroup,
+} from './file-tree.presentation';
 import {
   FileTreeNode,
   getInheritedExclusionState,
@@ -75,20 +83,6 @@ export const isPathWithinSources = (
       resolvedNodeId === source ||
       (isFolderPath(source) && (nodeId.startsWith(source) || (resolvedNodeId?.startsWith(source) ?? false)))
   );
-
-type TreeNodeBadge = {
-  icon: string;
-  label: string;
-  announce?: boolean;
-  /** Show the icon in place of the folder/file icon instead of as a corner badge. */
-  replacesIcon?: boolean;
-};
-
-/**
- * Icon names chosen in code are invisible to the ship-fg font subsetter, which only scans
- * templates and string literals carrying the shicon prefix; the prefix makes it include the glyph.
- */
-const shIcon = (marked: `shicon:${string}`) => marked.slice('shicon:'.length);
 
 type InputValueChangedEvent = CustomEvent<{ value: string }>;
 
@@ -125,11 +119,13 @@ const LOAD_MORE_ID_SUFFIX = '\0load-more';
     ShipToggle,
     ShipIcon,
     ShipFormField,
+    NullableTextControl,
     ShipList,
     ShipProgressBar,
     ShipDialog,
     NgTemplateOutlet,
-    FormsModule,
+    FormField,
+    NullableTextControl,
     BytesPipe,
     DatePipe,
     ShipAlert,
@@ -157,11 +153,14 @@ export default class FileTreeComponent {
   multiSelect = input(false);
   disabled = input(false);
   showFiles = input(false);
+  excludedAttributes = input<readonly string[]>([]);
   selectFiles = input(false);
   onlySelectFolder = input(false);
   accepts = input<string | null | undefined>(null);
   startingPath = input<string | null>(null);
   rootPaths = input<string[]>([]);
+  /** Organize individually backed-up restore roots without selecting synthetic folder paths. */
+  groupFileRoots = input(false);
   initialNodes = input<TreeNodeDto[]>([]);
   // Metadata for the root paths, keyed by path, used to resolve display names
   rootMetadata = input<{ [path: string]: { [key: string]: string | null } | null | undefined }>({});
@@ -176,6 +175,8 @@ export default class FileTreeComponent {
   // Offers "choose what to include" on folder rows, and toggles entries inside a picked folder as picks
   enableIncludePicker = input(false);
   includePick = output<string>();
+  fileRowAction = input<TemplateRef<{ $implicit: string }> | undefined>();
+  fileRowDetails = input<TemplateRef<{ $implicit: string }> | undefined>();
   // A remote source as @mount|url whose mount is the first root path, so the root lists through it
   rootRemoteSource = input<string | null>(null);
   #rootRemoteSource = computed(() => this.#parseRemotePath(this.rootRemoteSource()));
@@ -193,47 +194,15 @@ export default class FileTreeComponent {
   searchParentMetadata = input<{ [path: string]: { [key: string]: string | null } | null | undefined }>({});
 
   _showHiddenNodes = signal(false);
+  showHiddenField = form(this._showHiddenNodes);
   maximized = signal(false);
   maximizeLabels = {
     maximize: $localize`Maximize file tree`,
     restore: $localize`Restore file tree size`,
   };
-  /**
-   * Corner badges layered over the folder/file icon, keyed by the node `kind` sent by the
-   * server (exact match first, then the part before the colon). `announce` adds the label
-   * to the row's accessible name, for states the visible name does not already convey.
-   */
-  readonly #treeNodeBadges: Record<string, TreeNodeBadge> = {
-    symlink: { icon: shIcon('shicon:arrow-bend-up-right'), label: $localize`Symbolic link`, announce: true },
-    locked: { icon: shIcon('shicon:lock'), label: $localize`Access denied`, announce: true },
-    drive: { icon: shIcon('shicon:hard-drive'), label: $localize`Drive` },
-    'drive:network': { icon: shIcon('shicon:globe-simple'), label: $localize`Network drive` },
-    'drive:removable': { icon: shIcon('shicon:usb'), label: $localize`Removable drive` },
-    special: { icon: shIcon('shicon:star'), label: $localize`Special folder` },
-    'special:home': { icon: shIcon('shicon:user'), label: $localize`Home folder` },
-    'special:my_documents': { icon: shIcon('shicon:file-text'), label: $localize`Documents folder` },
-    'special:my_music': { icon: shIcon('shicon:music-note'), label: $localize`Music folder` },
-    'special:my_pictures': { icon: shIcon('shicon:image'), label: $localize`Pictures folder` },
-    'special:my_videos': { icon: shIcon('shicon:film-strip'), label: $localize`Videos folder` },
-    'special:my_movies': { icon: shIcon('shicon:film-strip'), label: $localize`Movies folder` },
-    'special:desktop': { icon: shIcon('shicon:desktop'), label: $localize`Desktop folder` },
-    'special:appdata': { icon: shIcon('shicon:gear'), label: $localize`Application data folder` },
-    'special:my_downloads': { icon: shIcon('shicon:download-simple'), label: $localize`Downloads folder` },
-    'special:my_public': { icon: shIcon('shicon:users-three'), label: $localize`Public folder` },
-    'qnap:share': { icon: shIcon('shicon:share-network'), label: $localize`QNAP shared folder` },
-    hyperv: { icon: shIcon('shicon:cube'), label: $localize`Hyper-V` },
-    'hyperv:virtualmachine': {
-      icon: shIcon('shicon:monitor'),
-      label: $localize`Hyper-V virtual machine`,
-      replacesIcon: true,
-    },
-    mssql: { icon: shIcon('shicon:database'), label: $localize`Microsoft SQL Server` },
-    'mssql:server': { icon: shIcon('shicon:hard-drives'), label: $localize`SQL Server host` },
-    'mssql:instance': { icon: shIcon('shicon:stack'), label: $localize`SQL Server instance` },
-    'mssql:database': { icon: shIcon('shicon:database'), label: $localize`SQL Server database`, replacesIcon: true },
-  };
   createFolderDialogOpen = signal(false);
-  createFolderPath = signal<string | null>(null);
+  inputForm = form(signal({ createFolderPath: null as string | null }));
+  createFolderPath = this.inputForm.createFolderPath().value;
   errorMessage = signal<string | null>(null);
   anyRemoteSourcesLoaded = signal(false);
 
@@ -263,6 +232,15 @@ export default class FileTreeComponent {
     choose: $localize`Choose what to include`,
     edit: $localize`Edit what is included`,
   };
+  readonly excludedDescendantsLabel = $localize`Some items inside this folder are excluded`;
+
+  treeItemDescription(node: FileTreeNode): string | null {
+    return (
+      [this.treeNodeLinkTarget(node), node.hasExcludedDescendants ? this.excludedDescendantsLabel : null]
+        .filter(Boolean)
+        .join('; ') || null
+    );
+  }
 
   isPickedFolder(node: FileTreeNode) {
     const folder = this.includePickFolder(node);
@@ -486,7 +464,7 @@ export default class FileTreeComponent {
       if (name) knownNames.set(path, name);
     }
 
-    return buildSearchResultTree({
+    const roots = buildSearchResultTree({
       searchResults,
       knownNames,
       showHiddenNodes,
@@ -503,6 +481,8 @@ export default class FileTreeComponent {
         caseSensitive: this.#fileTreeState.caseSensitiveSort(),
       },
     });
+    this.#markExcludedDescendants(roots, this.#resolveFilterGroups(currentPaths));
+    return roots;
   });
 
   #sortNodes(nodes: FileTreeNode[]) {
@@ -630,6 +610,7 @@ export default class FileTreeComponent {
           isIndeterminate: isLoadMore ? false : this.isIndeterminate(currentPaths, nodePath),
           evalState: evalState,
           children: [],
+          attributeExclusion: this.sourceAttributeExclusion(node, parentNode, currentPaths),
         };
 
         if (isLoadMore) {
@@ -650,8 +631,75 @@ export default class FileTreeComponent {
 
       return root;
     });
-    return roots;
+    this.#markExcludedDescendants(roots, currentPaths);
+    return this.groupFileRoots() && this.isByBackupSettings() && this.multiSelect()
+      ? buildRestoreFileGroups(roots, currentPaths, this.#expandedPaths(), {
+          foldersFirst: this.#fileTreeState.foldersFirst(),
+          caseSensitive: this.#fileTreeState.caseSensitiveSort(),
+        })
+      : roots;
   });
+
+  hasRestoreFileGroups = computed(() => this.treeStructure().some((node) => !!node.restoreGroupPaths));
+  restoreGroupHelpId() {
+    return this.#treeId + '-restore-groups-help';
+  }
+
+  private sourceAttributeExclusion(
+    node: TreeNode,
+    parent: FileTreeNode | undefined,
+    paths: string[]
+  ): string | undefined {
+    if (this.isByBackupSettings() || !this.multiSelect() || this.excludedAttributes().length === 0) return undefined;
+    const sources = this.#resolveWithRemoteSource(paths.filter((path) => !this.#isFilter(path)));
+    const normalize = (path: string) => {
+      const expanded = path.replace(/^%[^%]+%/, (token) => this.#sysInfo.resolveShorthandPath(token));
+      return this.pathDelimiter() === '\\' ? expanded.toLowerCase() : expanded;
+    };
+    const resolved = normalize(node.resolvedpath ?? node.id ?? '');
+    const original = normalize(node.id ?? '');
+    // Explicit sources bypass attribute filtering in the backup engine.
+    const samePath = (a: string, b: string) => a.replace(/[\\/]$/, '') === b.replace(/[\\/]$/, '');
+    if (sources.some((path) => samePath(normalize(path), original) || samePath(normalize(path), resolved)))
+      return undefined;
+    if (
+      !sources.some((path) => {
+        if (!this.#isFolder(path)) return false;
+        const source = normalize(path);
+        const prefix = /[\\/]$/.test(source) ? source : source + this.pathDelimiter();
+        return original.startsWith(prefix) || resolved.startsWith(prefix);
+      })
+    )
+      return undefined;
+    if (parent?.attributeExclusion) return $localize`Excluded: parent`;
+    const attributes = new Set(this.excludedAttributes().map((value) => value.trim().toLowerCase()));
+    if (node.hidden && attributes.has('hidden')) return $localize`Excluded: Hidden`;
+    if (node.systemFile && attributes.has('system')) return $localize`Excluded: System`;
+    if (node.temporary && attributes.has('temporary')) return $localize`Excluded: Temporary`;
+    return undefined;
+  }
+
+  // Flags backed-up folders that have an explicitly excluded path below them, so the
+  // folder does not look fully backed up when something inside it is left out (#3191).
+  // Only exclude filters that are written as a path inside the folder are considered;
+  // regular expressions and filter groups would need every descendant to be evaluated.
+  #markExcludedDescendants(roots: FileTreeNode[], currentPaths: string[]) {
+    if (!this.multiSelect()) return;
+    const excludes = currentPaths.filter((x) => x.startsWith('-') && x.length > 1).map((x) => x.slice(1));
+    if (excludes.length === 0) return;
+
+    const stack = [...roots];
+    while (stack.length) {
+      const node = stack.pop()!;
+      stack.push(...node.children);
+      if (!node.id || node.isLoadMore || !this.#isFolder(node.id)) continue;
+      if (node.evalState !== TreeEvalEnum.Included && node.evalState !== TreeEvalEnum.IncludedByParent) continue;
+
+      const candidates = [this.#appendDirSep(node.id), this.#appendDirSep(this.#resolveNodeId(node) ?? node.id)];
+      if (excludes.some((x) => candidates.some((prefix) => x !== prefix && x.startsWith(prefix))))
+        node.hasExcludedDescendants = true;
+    }
+  }
 
   #resolveFilterGroups(currentPaths: string[]): string[] {
     const paths = structuredClone(currentPaths);
@@ -873,6 +921,7 @@ export default class FileTreeComponent {
                 fileSize: x.fileSize,
                 lastModified: (x as any)?.lastModified ?? null,
                 resolvedpath: x.resolvedpath,
+                symlinkTarget: x.symlinkTarget,
                 parentPath: this.getParentPath(x.id ?? ''),
               } as any as TreeNode;
               return node;
@@ -951,6 +1000,7 @@ export default class FileTreeComponent {
           state = true;
         else state = node.isIndeterminate ? 'mixed' : false;
       }
+      if (node.attributeExclusion && state !== null) state = false;
       states.set(id, state);
     }
     return states;
@@ -1006,22 +1056,29 @@ export default class FileTreeComponent {
 
   /** Which corner badge to layer over the node's folder/file icon, if any. */
   treeNodeBadge(node: FileTreeNode): TreeNodeBadge | null {
-    if (node.symlink) return this.#treeNodeBadges['symlink'];
+    if (node.symlink) return TREE_NODE_BADGES['symlink'];
 
     // Servers that predate the kind field only mark the home folder by its token
     const kind = node.kind ?? (node.id === '%HOME%' ? 'special:home' : null);
-    if (!kind) return null;
-
-    return this.#treeNodeBadges[kind] ?? this.#treeNodeBadges[kind.split(':')[0]] ?? null;
+    return treeNodeBadgeForKind(kind);
   }
 
   lockedLinkLabel(node: FileTreeNode): string | null {
-    return node.symlink && node.kind === 'locked' ? this.#treeNodeBadges['locked'].label : null;
+    return node.symlink && node.kind === 'locked' ? TREE_NODE_BADGES['locked'].label : null;
+  }
+
+  treeNodeLinkTarget(node: FileTreeNode): string | null {
+    const target = node.symlink ? node.symlinkTarget : null;
+    return target ? $localize`Link target: ${target}:target:` : null;
   }
 
   /** Accessible name for a tree row; badges that convey a state are announced since the badge icon is visual only. */
   treeItemLabel(node: FileTreeNode): string {
-    const name = node.text ?? node.id ?? '';
+    const baseName = node.text ?? node.id ?? '';
+    const name = node.attributeExclusion
+      ? $localize`${baseName}:name: (${node.attributeExclusion}:exclusion:)`
+      : baseName;
+    if (node.restoreGroupPaths) return $localize`${name}:name: (File group)`;
     const badge = this.treeNodeBadge(node);
     const locked = this.lockedLinkLabel(node);
     if (locked && badge) return $localize`${name}:name: (${badge.label}:linkState:, ${locked}:accessState:)`;
@@ -1197,7 +1254,11 @@ export default class FileTreeComponent {
       const current = this.#rangeRows().find((candidate) => candidate.id === row.id);
       if (!current || current.id === ROOTPATH || current.isLoadMore) continue;
       if (this.selectFiles() && current.cls === 'folder') continue;
-      if (current.evalState === TreeEvalEnum.Included || current.evalState === TreeEvalEnum.IncludedByParent) continue;
+      if (
+        !current.attributeExclusion &&
+        (current.evalState === TreeEvalEnum.Included || current.evalState === TreeEvalEnum.IncludedByParent)
+      )
+        continue;
       this.toggleSelectedNode(new Event('click'), current);
     }
     this.#rangeAnchor = anchor;
@@ -1223,10 +1284,23 @@ export default class FileTreeComponent {
       return;
     this.#rangeAnchor = node.id ?? null;
 
+    if (node.restoreGroupPaths) {
+      this.currentPath.set(
+        toggleRestoreFileGroup(
+          this.currentPathArray(),
+          node.restoreGroupPaths,
+          this.rootPaths(),
+          node.restoreGroupPath!
+        ).join('\0')
+      );
+      return;
+    }
+
     const currentPaths = this.currentPathArray();
     const currentPathsWithRemotes = this.#resolveWithRemoteSource(currentPaths);
 
-    const isChildOfSelected = this.isChildOfSelected(node);
+    // Selecting an attribute-excluded entry makes it an explicit source, which the engine preserves.
+    const isChildOfSelected = !node.attributeExclusion && this.isChildOfSelected(node);
     // Use the resolved path if we are resolving paths
     const nodeId = this.#resolveNodeId(node);
     const pathToTest = isChildOfSelected ? `-${nodeId}` : nodeId!;
@@ -1274,6 +1348,12 @@ export default class FileTreeComponent {
   toggleNode($event: Event, path: string, node: FileTreeNode | null = null) {
     $event.stopPropagation();
     if (!node || !this.canExpandTreeNode(node)) return;
+    if (node.restoreGroupPaths) {
+      this.#expandedPaths.update((paths) =>
+        paths.has(path) ? new Set([...paths].filter((value) => !value.startsWith(path))) : new Set([...paths, path])
+      );
+      return;
+    }
     if (this.isTreeNodeExpanded(node)) {
       const prefix = node.id as string;
       this.#expandedPaths.update((paths) => new Set([...paths].filter((x) => !x.startsWith(prefix))));

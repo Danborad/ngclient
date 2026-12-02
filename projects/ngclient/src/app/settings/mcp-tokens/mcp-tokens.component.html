@@ -4,13 +4,9 @@
   </sh-alert>
 
   <div class="created-token">
-    <sh-select [options]="agentOptions" label="label" value="id">
+    <sh-select [options]="agentOptions" label="label" value="id" (selectedOptionsChange)="selectAgent($event)">
       <label i18n>Set up the token in</label>
-      <input
-        type="text"
-        [ngModel]="selectedAgentId()"
-        (ngModelChange)="selectAgent($event)"
-        [ngModelOptions]="{ standalone: true }" />
+      <input type="text" appNullableText [formField]="agentField" />
 
       <ng-template let-option>
         {{ option.label }}
@@ -84,56 +80,51 @@
         type="text"
         id="mcpTokenName"
         autocomplete="off"
-        maxlength="100"
         i18n-placeholder
         placeholder="The agent the token is for"
-        [ngModel]="form().name"
-        (ngModelChange)="updateForm({ name: $event })"
-        [ngModelOptions]="{ standalone: true }" />
+        [formField]="tokenFields.name" />
     </sh-form-field>
 
-    <sh-select [options]="levelOptions" label="label" value="value">
+    <sh-select [options]="levelOptions" label="label" value="value" (selectedOptionsChange)="selectLevel($event)">
       <label i18n>Permission level</label>
-      <input
-        type="text"
-        [ngModel]="form().level"
-        (ngModelChange)="selectLevel($event)"
-        [ngModelOptions]="{ standalone: true }" />
+      <input type="text" appNullableText [formField]="levelField" />
 
       <ng-template let-option>
         {{ option.label }}
       </ng-template>
     </sh-select>
 
-    <sh-select [options]="lifetimeOptions" label="label" value="value">
+    <sh-select [options]="lifetimeOptions" label="label" value="value" (selectedOptionsChange)="selectLifetime($event)">
       <label i18n>Valid for</label>
-      <input
-        type="text"
-        [ngModel]="form().expiresIn"
-        (ngModelChange)="selectLifetime($event)"
-        [ngModelOptions]="{ standalone: true }" />
+      <input type="text" appNullableText [formField]="lifetimeField" />
 
       <ng-template let-option>
         {{ option.label }}
       </ng-template>
     </sh-select>
 
-    <sh-checkbox
-      class="primary raised"
-      [checked]="form().allBackups"
-      (checkedChange)="updateForm({ allBackups: $event })"
-      i18n>
+    <sh-checkbox class="primary raised" i18n>
       All backups, including ones created later
+      <input
+        id="mcp-all-backups"
+        type="checkbox"
+        aria-label="All backups, including ones created later"
+        i18n-aria-label
+        [formField]="tokenFields.allBackups"
+        (keydown.space)="$event.stopPropagation()" />
     </sh-checkbox>
 
     @if (!form().allBackups) {
       <div class="backup-list">
         @for (backup of backups(); track backup.id) {
-          <sh-checkbox
-            class="primary raised"
-            [checked]="isBackupSelected(backup.id)"
-            (checkedChange)="toggleBackup(backup.id, $event)">
+          <sh-checkbox class="primary raised">
             {{ backup.name }}
+            <input
+              type="checkbox"
+              [attr.aria-label]="backup.name"
+              [formField]="backupScopeForm[backup.id]!"
+              (keydown.space)="$event.stopPropagation()"
+              (change)="toggleBackup(backup.id, backupScopeForm[backup.id]!().value())" />
           </sh-checkbox>
         } @empty {
           <p i18n>There are no backups to choose from.</p>
@@ -148,9 +139,7 @@
           id="mcpTokenRestoreRoots"
           rows="2"
           autocomplete="off"
-          [ngModel]="form().restoreRoots"
-          (ngModelChange)="updateForm({ restoreRoots: $event })"
-          [ngModelOptions]="{ standalone: true }"></textarea>
+          [formField]="tokenFields.restoreRoots"></textarea>
       </sh-form-field>
       <p class="hint" i18n>
         The token can always restore files to where they were backed up from. To let it restore to other places, enter
