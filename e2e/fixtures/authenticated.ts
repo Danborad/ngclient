@@ -8,11 +8,14 @@ async function setupAuthentication(
   initialBackups: unknown[],
   initialServerSettings: Record<string, string>,
   extraApiExtensions: string[] = [],
-  powerModeProviders: string[] = []
+  powerModeProviders: string[] = [],
+  holdServerSettings = false
 ) {
   const loginRequests: Route[] = [];
   const refreshRequests: Route[] = [];
   const settingsRequests: Route[] = [];
+  // With holdServerSettings, GET /api/v1/serversettings waits here and the WebSocket never sends the settings
+  const settingsLoads: Route[] = [];
   const uiSettings: Record<string, string> = {};
   const requests: Request[] = [];
   const unexpectedRequests: string[] = [];
@@ -103,6 +106,10 @@ async function setupAuthentication(
       settingsRequests.push(route);
       return;
     }
+    if (request.method() === 'GET' && endpoint === '/api/v1/serversettings' && holdServerSettings) {
+      settingsLoads.push(route);
+      return;
+    }
     if (request.method() === 'GET' && endpoint === '/api/v1/serverstate') {
       // A pending long-poll is cancelled when the home page selects WebSocket.
       // Do not create an immediate-response polling loop in the test server.
@@ -118,6 +125,7 @@ async function setupAuthentication(
 
   const subscriptionResponses: Record<string, unknown> = {
     legacystatus: serverStatus,
+    taskqueue: [],
     serversettings: serverSettings,
     backuplist: initialBackups,
     notifications: [],
@@ -137,6 +145,8 @@ async function setupAuthentication(
         socket.send(
           JSON.stringify({ Version: 1, Type: 'reply', Id: request.Id, Service: request.Service, Success: true })
         );
+      } else if (request.Action === 'sub' && request.Service === 'serversettings' && holdServerSettings) {
+        // Stay silent, as a server would before its first settings update.
       } else if (request.Action === 'sub' && Object.hasOwn(subscriptionResponses, request.Service)) {
         socket.send(
           JSON.stringify(
@@ -164,6 +174,13 @@ async function setupAuthentication(
     for (const socket of sockets) socket.send(JSON.stringify(serverStatus));
   };
 
+  const sendTaskQueue = (tasks: unknown[]) => {
+    subscriptionResponses.taskqueue = tasks;
+    for (const socket of sockets) {
+      socket.send(JSON.stringify({ Type: 'taskqueue', ApiVersion: 1, Data: tasks }));
+    }
+  };
+
   const sendNotifications = (notifications: unknown[]) => {
     getResponses['/api/v1/notifications'] = notifications;
     subscriptionResponses.notifications = notifications;
@@ -179,10 +196,17 @@ async function setupAuthentication(
       socket.send(JSON.stringify({ Type: 'remotecontrol', ApiVersion: 1, Data: status }));
     }
   };
+  /** Answers the held settings requests, and later ones at once. The WebSocket stays silent. */
+  const releaseServerSettings = async () => {
+    holdServerSettings = false;
+    for (const route of settingsLoads.splice(0)) await route.fulfill({ status: 200, json: serverSettings });
+  };
   return {
     loginRequests,
     refreshRequests,
     settingsRequests,
+    settingsLoads,
+    releaseServerSettings,
     uiSettings,
     requests,
     unexpectedRequests,
@@ -191,8 +215,15 @@ async function setupAuthentication(
     subscriptions,
     sendBackupList,
     sendServerStatus,
+    sendTaskQueue,
     sendNotifications,
     sendRemoteControlStatus,
+    setSystemOptions: (options: unknown[]) =>
+      Object.assign(getResponses['/api/v1/systeminfo'] as object, { Options: options }),
+    setServerOnlyOptions: (names: string[]) =>
+      Object.assign(getResponses['/api/v1/systeminfo'] as object, {
+        ServerOnlyOptions: names.map((Name) => ({ Name })),
+      }),
   };
 }
 
@@ -205,18 +236,24 @@ export const test = base.extend<{
   initialServerSettings: Record<string, string>;
   extraApiExtensions: string[];
   powerModeProviders: string[];
+  holdServerSettings: boolean;
 }>({
   initialBackups: [[], { option: true }],
   initialServerSettings: [{}, { option: true }],
   extraApiExtensions: [[], { option: true }],
   powerModeProviders: [[], { option: true }],
-  serverApi: async ({ page, initialBackups, initialServerSettings, extraApiExtensions, powerModeProviders }, use) => {
+  holdServerSettings: [false, { option: true }],
+  serverApi: async (
+    { page, initialBackups, initialServerSettings, extraApiExtensions, powerModeProviders, holdServerSettings },
+    use
+  ) => {
     const api = await setupAuthentication(
       page,
       initialBackups,
       initialServerSettings,
       extraApiExtensions,
-      powerModeProviders
+      powerModeProviders,
+      holdServerSettings
     );
     await use(api);
     expect(api.unexpectedRequests, 'Unexpected API or WebSocket requests').toEqual([]);

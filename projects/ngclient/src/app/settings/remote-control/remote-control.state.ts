@@ -1,9 +1,12 @@
+import { formatDate } from '@angular/common';
 import { computed, effect, inject, Injectable, signal } from '@angular/core';
-import { defer } from 'rxjs';
 import { form } from '@angular/forms/signals';
+import { defer } from 'rxjs';
+import { DateTimePreference } from '../../core/services/date-time-preference';
 
 import { ShipDialogService } from '@ship-ui/core/ship-dialog';
 import { ConfirmDialogComponent } from '../../core/components/confirm-dialog/confirm-dialog.component';
+import { parseHttpUrl } from '../../core/functions/safe-url';
 import { DuplicatiServer, RemoteControlStatusOutput } from '../../core/openapi';
 import { WINDOW } from '../../core/providers/window';
 import { ServerStateService } from '../../core/services/server-state.service';
@@ -29,6 +32,7 @@ type Timeout = ReturnType<typeof setTimeout>;
 })
 export class RemoteControlState {
   #window = inject(WINDOW);
+  #dateTimePreference = inject(DateTimePreference);
   #dialog = inject(ShipDialogService);
   #dupServer = inject(DuplicatiServer);
   #sysinfo = inject(SysinfoState);
@@ -61,8 +65,13 @@ export class RemoteControlState {
     const state = this.state();
     const pausedUntil = this.pausedUntil();
 
-    if (state === 'connecting' && pausedUntil)
-      return $localize`Console connection is paused by the console until ${pausedUntil.toLocaleString()}`;
+    if (state === 'connecting' && pausedUntil) {
+      const date =
+        this.#dateTimePreference.format() === 'iso'
+          ? formatDate(pausedUntil, 'yyyy-MM-dd HH:mm:ss', 'en-US')
+          : pausedUntil.toLocaleString();
+      return $localize`Console connection is paused by the console until ${date}`;
+    }
     if (state === 'connecting') return $localize`Console connection is enabled but not connected`;
     if (state === 'connected') return $localize`Connected to console`;
     if (state === 'registering') return $localize`Registering machine...`;
@@ -114,7 +123,8 @@ export class RemoteControlState {
   });
 
   #updateLocalViewState(data: RemoteControlStatusOutput) {
-    data.RegistrationUrl && this.claimUrl.set(data.RegistrationUrl);
+    const claimUrl = parseHttpUrl(data.RegistrationUrl);
+    if (claimUrl) this.claimUrl.set(claimUrl.href);
 
     const pausedUntil = data.PausedUntil ? new Date(data.PausedUntil) : null;
     this.pausedUntil.set(pausedUntil && !isNaN(pausedUntil.getTime()) ? pausedUntil : null);
@@ -287,7 +297,8 @@ export class RemoteControlState {
     if (sysInfoDefault.length > 0) url = sysInfoDefault;
     if (settings && settings['remote-control-dashboard-url']) url = settings['remote-control-dashboard-url'];
 
-    const urlObj = new URL(url);
+    const urlObj = parseHttpUrl(url);
+    if (!urlObj) return;
 
     url = urlObj.origin + defaultPath;
 
@@ -296,6 +307,6 @@ export class RemoteControlState {
       url += `?${query.toString()}`;
     }
 
-    this.#window.open(url, '_blank');
+    this.#window.open(url, '_blank', 'noopener');
   }
 }

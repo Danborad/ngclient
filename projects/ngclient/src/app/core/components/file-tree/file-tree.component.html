@@ -53,6 +53,7 @@
     <ng-template #recursiveTree let-data>
       <sh-list role="presentation" [style.padding-left.rem]="data.level * 0.25">
         @let children = visibleTreeChildren(data.children);
+        @let setSize = treeSetSize(children);
         @for (node of children; track node.id; let position = $index) {
           @if (node.isLoadMore) {
             <div
@@ -62,7 +63,7 @@
               [attr.aria-label]="node.text ?? node.id"
               [attr.aria-level]="data.level + 1"
               [attr.aria-posinset]="position + 1"
-              [attr.aria-setsize]="treeSetSize(children)"
+              [attr.aria-setsize]="setSize"
               [attr.tabindex]="!disabled() && activeTreePath() === node.id ? 0 : -1"
               (focus)="rememberTreeFocus(node)"
               (keydown)="onTreeKeydown($event, node)"
@@ -96,7 +97,7 @@
               [attr.aria-description]="treeItemDescription(node)"
               [attr.aria-level]="data.level + 1"
               [attr.aria-posinset]="position + 1"
-              [attr.aria-setsize]="treeSetSize(children)"
+              [attr.aria-setsize]="setSize"
               [attr.tabindex]="!disabled() && activeTreePath() === node.id ? 0 : -1"
               (focus)="rememberTreeFocus(node)"
               (keydown)="onTreeKeydown($event, node)"
@@ -177,7 +178,7 @@
                 @let lastModified = treeNodeLastModified(node);
                 @if (lastModified) {
                   <span class="modified" [attr.title]="treeNodeLastModifiedTitle(lastModified)">
-                    {{ lastModified | date: 'short' }}
+                    {{ lastModified | uiDate: 'short' }}
                   </span>
                 }
               </div>
@@ -192,7 +193,7 @@
                   shButton
                   type="button"
                   class="icon small row-action"
-                  tabindex="-1"
+                  [attr.tabindex]="activeTreePath() === node.id ? 0 : -1"
                   [class.picked]="picked"
                   [attr.aria-label]="picked ? includePickLabels.edit : includePickLabels.choose"
                   [shTooltip]="picked ? includePickLabels.edit : includePickLabels.choose"
@@ -208,7 +209,8 @@
             }
 
             @if (node.children.length > 0) {
-              <div role="group" [id]="treeGroupId(node)">
+              <!-- "raw" opts the wrapper out of sh-list's item styling (padding, press scale), which applies to every direct child -->
+              <div raw role="group" [id]="treeGroupId(node)">
                 <ng-container
                   *ngTemplateOutlet="
                     recursiveTree;
@@ -233,12 +235,12 @@
       </sh-toggle>
     }
 
-    @if (enableCreateFolder() && customRemoteMode() === null && !searchMode()) {
+    @if (canCreateFolder()) {
       <button
         shButton
         type="button"
         (click)="openCreateFolderDialog()"
-        [disabled]="!isCurrentPathFolder()"
+        [disabled]="!canCreateFolderInCurrentPath()"
         class="small create-folder"
         i18n>
         Create folder
@@ -271,7 +273,7 @@
       <div class="wrap-box">
         <p i18n>Will be created as:</p>
         <div class="box">
-          <pre>{{ createFolderFullPath() }}</pre>
+          <pre>{{ createFolderDisplayPath() }}</pre>
         </div>
       </div>
 

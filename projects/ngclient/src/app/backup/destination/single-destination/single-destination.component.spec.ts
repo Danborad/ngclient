@@ -18,7 +18,10 @@ describe('SingleDestinationComponent editor', () => {
   let dialogOpen: ReturnType<typeof vi.fn>;
   let testDestination: ReturnType<typeof vi.fn<(...args: unknown[]) => Observable<TestDestinationResult>>>;
 
+  const allowedOAuthServers = signal<string[] | null>(null);
+
   beforeEach(() => {
+    allowedOAuthServers.set(null);
     dialogClosed = new Subject<string | null>();
     dialogOpen = vi.fn(() => ({ closed: dialogClosed.asObservable() }));
     testDestination = vi.fn((url: unknown) =>
@@ -35,7 +38,14 @@ describe('SingleDestinationComponent editor', () => {
       providers: [
         { provide: ShipDialogService, useValue: { open: dialogOpen } },
         { provide: BackupState, useValue: { backupId: signal('42'), connectionStringId: signal(7) } },
-        { provide: SysinfoState, useValue: { hasV2ListBackendOperations: signal(true) } },
+        {
+          provide: SysinfoState,
+          useValue: {
+            hasV2ListBackendOperations: signal(true),
+            defaultOAuthUrl: signal('https://oauth.example.test/'),
+            allowedOAuthServers,
+          },
+        },
         { provide: ServerSettingsService, useValue: { serverSettings: signal({}) } },
         { provide: DestinationConfigState, useValue: { allModules: signal([]) } },
         { provide: RemoteControlState, useValue: { state: signal('disconnected') } },
@@ -46,7 +56,11 @@ describe('SingleDestinationComponent editor', () => {
     TestBed.overrideComponent(SingleDestinationComponent, { set: { template: '' } });
   });
 
-  afterEach(() => TestBed.resetTestingModule());
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 
   function create(targetUrl: string, inputs: Record<string, unknown> = {}) {
     const fixture = TestBed.createComponent(SingleDestinationComponent);
@@ -55,6 +69,119 @@ describe('SingleDestinationComponent editor', () => {
     fixture.detectChanges();
     return fixture;
   }
+
+  describe('OAuth popup recovery', () => {
+    function start() {
+      const fixture = create('dropbox://folder?authid=previous');
+      const editor = fixture.componentInstance;
+      return { fixture, editor, open: () => editor.oauthStartTokenCreation('dropbox', 'advanced', 'authid') };
+    }
+
+    function post(popup: Window, data: unknown, origin = 'https://oauth.example.test') {
+      window.dispatchEvent(new MessageEvent('message', { source: popup, origin, data }));
+    }
+
+    it('reports a blocked popup and lets a new attempt succeed', () => {
+      const popup = { closed: false, close: vi.fn() } as unknown as Window;
+      vi.spyOn(window, 'open').mockReturnValueOnce(null).mockReturnValueOnce(popup);
+      const { editor, open } = start();
+      open();
+      expect(editor.oauthError()).toContain('blocked');
+      open();
+      post(popup, 'authid:new-token');
+      expect(editor.destinationForm().advanced['authid']).toBe('new-token');
+      expect(popup.close).toHaveBeenCalledOnce();
+    });
+
+    it('opens the login page when the oauth-url option points at the refresh endpoint', () => {
+      const popup = { closed: false, close: vi.fn() } as unknown as Window;
+      const windowOpen = vi.spyOn(window, 'open').mockReturnValue(popup);
+      const { editor, open } = start();
+      editor.destinationForm.update((form) => ({
+        ...form,
+        advanced: { ...form.advanced, 'oauth-url': 'https://oauth-service.example.test/refresh' },
+      }));
+      open();
+      expect(windowOpen.mock.calls[0][0]).toBe(
+        'https://oauth-service.example.test/?type=dropbox&origin=' + encodeURIComponent(window.location.origin)
+      );
+      post(popup, 'authid:new-token', 'https://oauth-service.example.test');
+      expect(editor.destinationForm().advanced['authid']).toBe('new-token');
+    });
+
+    it('recovers when the user closes the popup', () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const popup = { closed: false, close: vi.fn() };
+      vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+      const { editor, open } = start();
+      open();
+      popup.closed = true;
+      vi.advanceTimersByTime(1000);
+      expect(editor.oauthError()).toContain('closed');
+      expect(editor.oauthInProgress()).toBe(false);
+    });
+
+    it('ignores unrelated messages and reports a failure from the current popup', () => {
+      const popup = { closed: false, close: vi.fn() } as unknown as Window;
+      vi.spyOn(window, 'open').mockReturnValue(popup);
+      const { editor, open } = start();
+      open();
+      post(popup, 'authid:unrelated', 'https://other.example.test');
+      expect(popup.close).not.toHaveBeenCalled();
+      post(popup, 'error:access_denied');
+      expect(popup.close).toHaveBeenCalledOnce();
+      expect(editor.oauthError()).toContain('failed');
+    });
+
+    it.each(['javascript:alert(1)', ' JavaScript:alert(1)', 'data:text/html,<script>alert(1)</script>'])(
+      'refuses to open a non-http(s) oauth-url override (%s)',
+      (oauthUrl) => {
+        const open = vi.spyOn(window, 'open');
+        const fixture = create(`dropbox://folder?authid=previous&oauth-url=${encodeURIComponent(oauthUrl)}`);
+        const editor = fixture.componentInstance;
+        expect(editor.destinationForm().advanced['oauth-url']).toBe(oauthUrl);
+        editor.oauthStartTokenCreation('dropbox', 'advanced', 'authid');
+        expect(open).not.toHaveBeenCalled();
+        expect(editor.oauthError()).toContain('invalid');
+        expect(editor.oauthInProgress()).toBe(false);
+      }
+    );
+
+    it('refuses to open an oauth-url override the server was not started with', () => {
+      allowedOAuthServers.set(['https://oauth.example.test:443']);
+      const open = vi.spyOn(window, 'open');
+      const fixture = create(
+        `dropbox://folder?authid=previous&oauth-url=${encodeURIComponent('https://evil.example.test/refresh')}`
+      );
+      const editor = fixture.componentInstance;
+      editor.oauthStartTokenCreation('dropbox', 'advanced', 'authid');
+      expect(open).not.toHaveBeenCalled();
+      expect(editor.oauthError()).toContain('not allowed');
+      expect(editor.oauthError()).toContain('https://evil.example.test');
+      expect(editor.oauthInProgress()).toBe(false);
+    });
+
+    it('opens an OAuth server the server was started with', () => {
+      allowedOAuthServers.set(['https://oauth.example.test:443']);
+      const popup = { closed: false, close: vi.fn() } as unknown as Window;
+      const windowOpen = vi.spyOn(window, 'open').mockReturnValue(popup);
+      const { editor, open } = start();
+      open();
+      expect(windowOpen).toHaveBeenCalledOnce();
+      expect(editor.oauthError()).toBeNull();
+    });
+
+    it('closes the active popup and detaches the listener when leaving the editor', () => {
+      const popup = { closed: false, close: vi.fn() } as unknown as Window;
+      vi.spyOn(window, 'open').mockReturnValue(popup);
+      const { fixture, editor, open } = start();
+      open();
+      fixture.destroy();
+      expect(popup.close).toHaveBeenCalledOnce();
+      post(popup, 'authid:late-token');
+      expect(editor.destinationForm().advanced['authid']).not.toBe('late-token');
+    });
+  });
 
   it('appends the picked folder to the already configured path', () => {
     const fixture = create('smb://192.168.1.62/backuperika/Desktop?auth-username=u&auth-password=p');

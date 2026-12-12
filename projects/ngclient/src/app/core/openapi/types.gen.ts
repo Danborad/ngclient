@@ -105,6 +105,23 @@ export type ChangelogDto = {
     Changelog: string | null;
 };
 
+export type CombinedLogEntryDto = {
+    Source: string;
+    Timestamp: number;
+    Type: string;
+    Message: string;
+    Exception: string | null;
+    ID: number;
+    OperationID: number | null;
+};
+
+export type CombinedLogOutputDto = {
+    Entries: Array<CombinedLogEntryDto>;
+    BackupLogAvailable: boolean;
+    BackupLogUnavailableReason: string | null;
+    NextOffset: number | null;
+};
+
 export type CommandLineLogOutputDto = {
     Pagesize?: number;
     Offset?: number;
@@ -161,6 +178,7 @@ export type CreateConnectionStringDto = {
     Name: string | null;
     Description: string | null;
     BaseUrl: string | null;
+    BackupId?: string | null;
 };
 
 export type CreateMcpTokenInputDto = {
@@ -324,7 +342,13 @@ export type GetTaskStateDto = {
     FailedDestinations?: Array<string> | null;
 };
 
+export type CommandLineArgumentRange = {
+    Minimum?: string | null;
+    Maximum?: string | null;
+};
+
 export type ICommandLineArgument = {
+    ValueRange?: CommandLineArgumentRange | null;
     Aliases?: Array<string> | null;
     LongDescription?: string | null;
     Name?: string | null;
@@ -490,6 +514,8 @@ export type ListFileVersionsItemDto = {
     IsDirectory: boolean;
     IsSymlink: boolean;
     LastModified: string;
+    Hash?: string | null;
+    MetadataHash?: string | null;
 };
 
 export type ListFileVersionsOutputDto = {
@@ -546,6 +572,7 @@ export type ListFolderContentRequestDto = {
     BackupId: string | null;
     Paths: Array<string> | null;
     Time: string | null;
+    PageRoots?: boolean | null;
     ReturnExtended?: boolean | null;
 };
 
@@ -933,6 +960,7 @@ export type SystemInfoDto = {
     APIScopes: Array<string> | null;
     DefaultOAuthURL: string | null;
     DefaultOAuthURLv2: string | null;
+    AllowedOAuthServers?: Array<string> | null;
     PowerModeProviders: Array<string> | null;
     LocalLicenseStatus: LicenseStatusDto;
     RemoteLicenseStatus: LicenseStatusDto;
@@ -1159,6 +1187,7 @@ export type GetBackupResultDtoWritable = {
 };
 
 export type ICommandLineArgumentWritable = {
+    ValueRange?: CommandLineArgumentRange | null;
     Aliases?: Array<string> | null;
     LongDescription?: string | null;
     Name?: string | null;
@@ -1263,6 +1292,7 @@ export type SystemInfoDtoWritable = {
     APIScopes: Array<string> | null;
     DefaultOAuthURL: string | null;
     DefaultOAuthURLv2: string | null;
+    AllowedOAuthServers?: Array<string> | null;
     PowerModeProviders: Array<string> | null;
     LocalLicenseStatus: LicenseStatusDto;
     RemoteLicenseStatus: LicenseStatusDto;
@@ -1521,7 +1551,9 @@ export type PostApiV1AuthIssuetokenByOperationData = {
     path: {
         operation: string;
     };
-    query?: never;
+    query?: {
+        id?: number;
+    };
     url: '/api/v1/auth/issuetoken/{operation}';
 };
 
@@ -2524,6 +2556,27 @@ export type GetApiV1BackupByIdLogResponses = {
 
 export type GetApiV1BackupByIdLogResponse = GetApiV1BackupByIdLogResponses[keyof GetApiV1BackupByIdLogResponses];
 
+export type GetApiV1BackupByIdCombinedLogData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        offset?: number;
+        pagesize?: number;
+    };
+    url: '/api/v1/backup/{id}/combined-log';
+};
+
+export type GetApiV1BackupByIdCombinedLogResponses = {
+    /**
+     * OK
+     */
+    200: CombinedLogOutputDto;
+};
+
+export type GetApiV1BackupByIdCombinedLogResponse = GetApiV1BackupByIdCombinedLogResponses[keyof GetApiV1BackupByIdCombinedLogResponses];
+
 export type GetApiV1BackupByIdRemotelogData = {
     body?: never;
     path: {
@@ -2967,6 +3020,24 @@ export type PostApiV1BackupByIdCopytotempResponses = {
 };
 
 export type PostApiV1BackupByIdCopytotempResponse = PostApiV1BackupByIdCopytotempResponses[keyof PostApiV1BackupByIdCopytotempResponses];
+
+export type PostApiV1BackupByIdMakePrimaryData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: {
+        destination?: string;
+    };
+    url: '/api/v1/backup/{id}/make-primary';
+};
+
+export type PostApiV1BackupByIdMakePrimaryResponses = {
+    /**
+     * OK
+     */
+    200: unknown;
+};
 
 export type PostApiV1BackupByIdRestoreTaskConfigData = {
     body?: never;

@@ -25,7 +25,7 @@
 
       <ng-template let-option>
         <div class="custom-option">
-          {{ option.Version }}: {{ option.Time | date: 'medium' }}
+          {{ option.Version }}: {{ option.Time | uiDate: 'medium' }}
           @if (option.FileSizes) {
             ({{ option.FileSizes | bytes }})
           }
@@ -86,6 +86,11 @@
       }
     }
 
+    @if (!isSearchMode() && rootPages.nextPage() !== null) {
+      <button shButton type="button" class="small" (click)="loadMoreRoots()" [disabled]="rootPages.loading()" i18n>
+        Load more roots
+      </button>
+    }
     <app-file-tree
       class="fill"
       [rootPaths]="rootPaths()"

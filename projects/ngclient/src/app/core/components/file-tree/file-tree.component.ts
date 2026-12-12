@@ -1,5 +1,6 @@
+import { UiDatePipe } from '../../pipes/ui-date.pipe';
 import { NullableTextControl } from '../../../backup/general/nullable-text-control';
-import { DatePipe, NgTemplateOutlet } from '@angular/common';
+import { NgTemplateOutlet } from '@angular/common';
 import {
   afterNextRender,
   ChangeDetectionStrategy,
@@ -13,6 +14,7 @@ import {
   output,
   signal,
   TemplateRef,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { rxResource } from '@angular/core/rxjs-interop';
@@ -43,7 +45,7 @@ import { FileTreeState } from '../../states/file-tree.state';
 import { SysinfoState } from '../../states/sysinfo.state';
 import { ConfirmDialogComponent } from '../confirm-dialog/confirm-dialog.component';
 import { evaluateFileTreeFilters } from './file-tree-filter-matcher';
-import { isFolderPath } from './file-tree-path-utils';
+import { appendPathToUrl, isFolderPath } from './file-tree-path-utils';
 import { findIncludePickContaining, findIncludePicks, toggleInIncludePick } from './include-pick';
 import { BackupSettings, PagedListResult, FileTreeListingService } from './file-tree-listing.service';
 import { TREE_NODE_BADGES, TreeNodeBadge, treeNodeBadgeForKind } from './tree-node-badges';
@@ -127,11 +129,11 @@ const LOAD_MORE_ID_SUFFIX = '\0load-more';
     FormField,
     NullableTextControl,
     BytesPipe,
-    DatePipe,
+    UiDatePipe,
     ShipAlert,
     ShipTooltip,
   ],
-  providers: [DatePipe],
+  providers: [UiDatePipe],
   templateUrl: './file-tree.component.html',
   styleUrl: './file-tree.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -145,7 +147,7 @@ export default class FileTreeComponent {
   #dupServer = inject(DuplicatiServer);
   #listing = inject(FileTreeListingService);
   #sysInfo = inject(SysinfoState);
-  #datePipe = inject(DatePipe);
+  #datePipe = inject(UiDatePipe);
   #dialog = inject(ShipDialogService);
   #fileTreeState = inject(FileTreeState);
   #injector = inject(Injector);
@@ -168,6 +170,8 @@ export default class FileTreeComponent {
   pathRefreshTrigger = input(false);
   showHiddenNodes = input(false);
   enableCreateFolder = input(false);
+  // The path the browsed destination URL already points to, shown in front of the folder to be created
+  createFolderBasePath = input<string | null | undefined>(null);
   hideShortcuts = input(false);
   resolvePaths = input(false);
   customRemoteMode = input<'gsuite' | 'o365' | 'diskimage' | 'backend' | null>(null);
@@ -195,6 +199,7 @@ export default class FileTreeComponent {
 
   _showHiddenNodes = signal(false);
   showHiddenField = form(this._showHiddenNodes);
+  #host = inject<ElementRef<HTMLElement>>(ElementRef);
   maximized = signal(false);
   maximizeLabels = {
     maximize: $localize`Maximize file tree`,
@@ -867,8 +872,13 @@ export default class FileTreeComponent {
     const input = this.#inputRef();
 
     if (input) {
-      input.value = this.currentPath();
-      input.dispatchEvent(new Event('input'));
+      const path = this.currentPath();
+      // The listeners run here and read signals of their own, such as those of a field bound with [formField].
+      // Tracking them would run this again when the field changes, and put the path back over what was typed.
+      untracked(() => {
+        input.value = path;
+        input.dispatchEvent(new Event('input'));
+      });
     }
   });
 
@@ -889,7 +899,10 @@ export default class FileTreeComponent {
     input.addEventListener(
       'inputValueChanged',
       (event: InputValueChangedEvent) => {
-        this.currentPath.set(event.detail.value);
+        const value = event.detail.value;
+        if (value === untracked(this.currentPath)) return;
+        // A field bound with [formField] writes its value while the template renders, where a signal cannot be set
+        queueMicrotask(() => this.currentPath.set(value));
       },
       { signal: this.inputValueChangeAbortController.signal }
     );
@@ -1123,10 +1136,16 @@ export default class FileTreeComponent {
 
   // Escape restores the maximized tree; swallow the event so an enclosing dialog does not close as well.
   onDocumentEscape(event: Event) {
-    if (!this.maximized() || this.createFolderDialogOpen()) return;
+    if (!this.maximized() || this.createFolderDialogOpen() || this.#hasDialogOnTop()) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     this.maximized.set(false);
+  }
+
+  // A dialog opened from the tree, such as one from a row action, is shown above it and takes the Escape
+  #hasDialogOnTop() {
+    const host = this.#host.nativeElement;
+    return [...host.ownerDocument.querySelectorAll('dialog[open]')].some((dialog) => !dialog.contains(host));
   }
 
   rememberTreeFocus(node: FileTreeNode) {
@@ -1168,7 +1187,8 @@ export default class FileTreeComponent {
   }
 
   onTreeKeydown(event: KeyboardEvent, node: FileTreeNode) {
-    if (this.disabled() || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.target !== event.currentTarget || this.disabled() || event.altKey || event.ctrlKey || event.metaKey)
+      return;
     const rows = this.visibleTreeRows();
     const index = rows.findIndex((row) => row.node.id === node.id);
     if (index < 0) return;
@@ -1371,6 +1391,20 @@ export default class FileTreeComponent {
     this.#getPath(node, node.parentPath || ROOTPATH, node.loadMoreOffset ?? null);
   }
 
+  // Folders can be created on the local filesystem, and on a backend destination being browsed
+  canCreateFolder = computed(() => {
+    if (!this.enableCreateFolder() || this.searchMode()) return false;
+    const mode = this.customRemoteMode();
+    return mode === null || (mode === 'backend' && this.destinationType() === 'Backend' && !!this.destinationUrl());
+  });
+
+  // A backend destination is browsed from its own root, so a folder can be created without picking one first
+  canCreateFolderInCurrentPath = computed(() =>
+    this.customRemoteMode() === 'backend'
+      ? !this.currentPath() || this.isCurrentPathFolder()
+      : this.isCurrentPathFolder()
+  );
+
   openCreateFolderDialog() {
     this.createFolderPath.set(null);
     this.createFolderDialogOpen.set(true);
@@ -1385,47 +1419,94 @@ export default class FileTreeComponent {
     return parentPath + folderName;
   });
 
-  closeCreateFolderDialog(save: boolean) {
-    if (save && this.createFolderPath()?.length && this.isCurrentPathFolder()) {
-      const path = this.createFolderPath()?.trim();
-      if (path) {
-        const currentPath = this.currentPath();
-        const fullPath = this.#appendDirSep(this.createFolderFullPath());
+  // A backend destination is browsed relative to its URL, so show the path that the URL already has
+  createFolderDisplayPath = computed(() => {
+    const fullPath = this.createFolderFullPath();
+    const basePath = this.customRemoteMode() === 'backend' ? this.createFolderBasePath() : null;
+    if (!basePath) return fullPath;
+    return basePath.replace(/\/+$/, '') + '/' + fullPath.replace(/^\/+/, '');
+  });
 
-        defer(() =>
-          this.#dupServer.postApiV1RemoteoperationCreate({
-            body: {
+  closeCreateFolderDialog(save: boolean) {
+    const path = save && this.canCreateFolderInCurrentPath() ? this.createFolderPath()?.trim() : null;
+    if (!path) {
+      this.createFolderDialogOpen.set(false);
+      return false;
+    }
+
+    const isBackend = this.customRemoteMode() === 'backend';
+    const currentPath = this.currentPath();
+    const fullPath = this.#appendDirSep(this.createFolderFullPath());
+
+    defer(() =>
+      this.#dupServer.postApiV1RemoteoperationCreate({
+        body: isBackend
+          ? {
+              path: appendPathToUrl(this.destinationUrl() ?? '', fullPath),
+              backupId: this.backupId() || null,
+              connectionStringId: this.connectionStringId() ?? null,
+            }
+          : {
               path: 'file://' + fullPath,
             },
-          })
-        ).subscribe({
-          next: () => {
-            this.currentPath.set(fullPath);
-            this.#getPath(null, currentPath);
-            setTimeout(() => {
-              this.#findActiveNodeAndScrollTo();
-            }, 500);
-            this.createFolderDialogOpen.set(false);
-          },
-          error: (err) => {
-            const m = err?.message?.match(/user-information\s*:\s*(.*?)(?:\s*,|$)/i);
-            const message = m ? m[1] : err?.message || $localize`An error occurred while trying to create the folder.`;
+      })
+    ).subscribe({
+      next: () => {
+        if (isBackend) {
+          this.#showCreatedBackendFolder(currentPath || ROOTPATH, fullPath);
+        } else {
+          this.currentPath.set(fullPath);
+          this.#getPath(null, currentPath);
+        }
+        setTimeout(() => {
+          this.#findActiveNodeAndScrollTo();
+        }, 500);
+        this.createFolderDialogOpen.set(false);
+      },
+      error: (err) => {
+        const m = err?.message?.match(/user-information\s*:\s*(.*?)(?:\s*,|$)/i);
+        const message = m ? m[1] : err?.message || $localize`An error occurred while trying to create the folder.`;
 
-            this.#dialog.open(ConfirmDialogComponent, {
-              data: {
-                title: $localize`Cannot create folder`,
-                message: message,
-                confirmText: $localize`OK`,
-                cancelText: undefined,
-              },
-            });
+        this.#dialog.open(ConfirmDialogComponent, {
+          data: {
+            title: $localize`Cannot create folder`,
+            message: message,
+            confirmText: $localize`OK`,
+            cancelText: undefined,
           },
         });
-      }
-    } else {
-      this.createFolderDialogOpen.set(false);
-    }
+      },
+    });
     return false;
+  }
+
+  // Selects the new folder. It is added directly, as a listing is paged and some backends
+  // do not list a folder until it has content.
+  #showCreatedBackendFolder(parentPath: string, fullPath: string) {
+    const parentNode = this.treeNodes().find((x) => x.id === parentPath) ?? null;
+    const name = fullPath.slice(parentPath.length).replace(/\/+$/, '');
+
+    if (!name.includes('/')) {
+      this.treeNodes.update((nodes) =>
+        nodes.some((x) => x.id === fullPath)
+          ? nodes
+          : [
+              ...nodes,
+              {
+                text: name,
+                id: fullPath,
+                cls: 'folder',
+                leaf: parentNode !== null,
+                resolvedpath: fullPath,
+                hidden: false,
+                parentPath,
+              } as any as TreeNode,
+            ]
+      );
+    }
+
+    this.currentPath.set(fullPath);
+    this.#getPath(parentNode as FileTreeNode | null, parentPath);
   }
 
   #findActiveNodeAndScrollTo() {
@@ -1446,7 +1527,10 @@ export default class FileTreeComponent {
         return Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.get!.call(this);
       },
       set(newVal) {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(this, newVal);
+        const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!;
+        // A field bound with [formField] writes back what was typed, which is not a change of the path
+        if (descriptor.get!.call(this) === newVal) return newVal;
+        descriptor.set!.call(this, newVal);
 
         this.dispatchEvent(
           new CustomEvent('inputValueChanged', {
@@ -1465,7 +1549,12 @@ export default class FileTreeComponent {
     return input;
   }
 
-  #getFilePath(path: string, remote: RemoteSource | null | undefined, offset: number | null = null) {
+  #getFilePath(
+    path: string,
+    remote: RemoteSource | null | undefined,
+    offset: number | null = null,
+    paginateBackup = false
+  ) {
     return this.#listing.list(
       path,
       remote,
@@ -1481,7 +1570,8 @@ export default class FileTreeComponent {
         loadExtendedData: this.loadExtendedData,
         isByBackupSettings: this.isByBackupSettings,
       },
-      offset
+      offset,
+      paginateBackup
     );
   }
 
@@ -1614,7 +1704,7 @@ export default class FileTreeComponent {
     const remote = node?.remoteSource;
     this.isLoading.set(node?.isLoadMore ? (node.id ?? newPath) : newPath);
 
-    (this.#getFilePath(newPath, remote, offset) as Observable<any>)
+    (this.#getFilePath(newPath, remote, offset, true) as Observable<any>)
       .pipe(finalize(() => this.isLoading.set(null)))
       .subscribe({
         next: (x) => {

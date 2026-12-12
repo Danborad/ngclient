@@ -21,6 +21,15 @@ export class SysinfoState {
     (this.systemInfo()?.APIExtensions ?? []).includes('v1:backup:export-global-settings')
   );
 
+  /** The server takes the export of a configuration as a POST request, with the passphrase in the request body */
+  hasExportPost = computed(() => (this.systemInfo()?.APIExtensions ?? []).includes('v1:backup:export-post'));
+
+  canRemoveWaitingTasks = computed(() => (this.systemInfo()?.APIExtensions ?? []).includes('v1:task:remove-waiting'));
+
+  hasFileVersions = computed(() => (this.systemInfo()?.APIExtensions ?? []).includes('v1:backup:file-versions'));
+
+  hasCombinedBackupLog = computed(() => (this.systemInfo()?.APIExtensions ?? []).includes('v1:backup:combined-log'));
+
   filterGroups = signal<FilterGroups | null>(null);
   backendModules = computed(() => {
     // KEEP - for debugging to find a field by type
@@ -94,15 +103,28 @@ export class SysinfoState {
     }, [] as FormView[]);
   });
 
+  hasPauseSchedule = computed(() => (this.systemInfo()?.APIExtensions ?? []).includes('v1:server:pause-schedule'));
+
   hasWebSocket = computed(() => {
     const apiExtensions = this.systemInfo()?.APIExtensions ?? [];
     return apiExtensions.includes('v1:websocket');
   });
 
+  hasV2ListFolderRootPaging = computed(
+    () => this.systemInfo()?.APIExtensions?.includes('v2:backup:list-folder-root-paging') ?? false
+  );
+
   hasV2ListOperations = computed(() => {
     const apiExtensions = this.systemInfo()?.APIExtensions ?? [];
     return apiExtensions.includes('v2:backup:list-filesets') && apiExtensions.includes('v2:backup:list-folder');
   });
+
+  /** The server can make a secondary destination of a saved backup the primary one */
+  hasMakePrimaryDestination = computed(() =>
+    (this.systemInfo()?.APIExtensions ?? []).includes('v1:backup:make-primary')
+  );
+
+  hasV2ListVersions = computed(() => (this.systemInfo()?.APIExtensions ?? []).includes('v2:backup:list-versions'));
 
   hasV2DeleteVersions = computed(() => {
     const apiExtensions = this.systemInfo()?.APIExtensions ?? [];
@@ -288,6 +310,12 @@ export class SysinfoState {
     return url;
   });
 
+  /**
+   * The OAuth servers the server sends an AuthID to, as scheme, host and port.
+   * Null if the server accepts any OAuth server, or does not report the list.
+   */
+  allowedOAuthServers = computed(() => this.systemInfo()?.AllowedOAuthServers ?? null);
+
   resolveShorthandPath(path: string) {
     if (!path.startsWith('%') || !path.endsWith('%')) {
       return path;
@@ -382,6 +410,7 @@ export class SysinfoState {
       longDescription: x.LongDescription ?? undefined,
       deprecatedDescription: (x.Deprecated ?? false) ? (x.DeprecationMessage ?? undefined) : undefined,
       options: x.ValidValues,
+      valueRange: x.ValueRange,
       defaultValue: x.DefaultValue,
     } as FormView;
   }

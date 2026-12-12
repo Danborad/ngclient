@@ -42,10 +42,14 @@ textarea ~ grammarly-extension {
 }
 
 sh-select {
-  --miw: p2r(120);
+  --select-miw: p2r(120);
 }
 
 [prefix].link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
   cursor: pointer;
   text-decoration: underline;
   color: var(--primary-8);
@@ -81,11 +85,6 @@ label {
   display: flex;
   align-items: center;
   gap: p2r(8);
-}
-
-.destination-enumeration {
-  display: grid;
-  gap: p2r(4);
 }
 
 .raw-text-area {

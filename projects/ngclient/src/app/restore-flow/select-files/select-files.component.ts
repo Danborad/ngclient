@@ -1,6 +1,7 @@
+import { UiDatePipe } from '../../core/pipes/ui-date.pipe';
 import { form, FormField } from '@angular/forms/signals';
 import { compatForm } from '@angular/forms/signals/compat';
-import { DatePipe, DecimalPipe } from '@angular/common';
+import { DecimalPipe } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -11,24 +12,39 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, ReactiveFormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { ShipButton } from '@ship-ui/core/ship-button';
-import { ShipDialogService } from '@ship-ui/core/ship-dialog';
+import { ShipChip } from '@ship-ui/core/ship-chip';
+import { ShipDialog, ShipDialogService } from '@ship-ui/core/ship-dialog';
 import { ShipFormField } from '@ship-ui/core/ship-form-field';
 import { ShipIcon } from '@ship-ui/core/ship-icon';
 import { ShipProgressBar } from '@ship-ui/core/ship-progress-bar';
 import { ShipSelect } from '@ship-ui/core/ship-select';
-import { defer, finalize, Subject, Subscription, take, takeUntil } from 'rxjs';
+import { ShipTooltip } from '@ship-ui/core/ship-tooltip';
+import { defer, EMPTY, expand, finalize, map, Observable, Subject, Subscription, take, takeUntil, toArray } from 'rxjs';
 import { NullableTextControl } from '../../backup/general/nullable-text-control';
 import FileTreeComponent, { BackupSettings } from '../../core/components/file-tree/file-tree.component';
+import { BackupRootPages } from '../../core/components/file-tree/backup-root-pages';
 import { ConfirmDialogComponent } from '../../core/components/confirm-dialog/confirm-dialog.component';
-import { DuplicatiServer, SearchEntriesItemDto, TreeNodeDto } from '../../core/openapi';
+import {
+  DuplicatiServer,
+  ListFileVersionsItemDto,
+  ListFolderContentItemDto,
+  SearchEntriesItemDto,
+  TreeNodeDto,
+} from '../../core/openapi';
 import { BytesPipe } from '../../core/pipes/byte.pipe';
 import { ServerStateService } from '../../core/services/server-state.service';
 import { SysinfoState } from '../../core/states/sysinfo.state';
 import { RestoreFlowState } from '../restore-flow.state';
-import { fileVersionsFromResponse, type FileVersion } from './file-versions';
+import {
+  fileVersionsFromList,
+  fileVersionsFromResponse,
+  fileVersionsHaveHashes,
+  type FileVersion,
+} from './file-versions';
 
 const fb = new FormBuilder();
 
@@ -45,20 +61,23 @@ export const createRestoreSelectFilesForm = () => {
     FormField,
     NullableTextControl,
     ReactiveFormsModule,
-    DatePipe,
+    UiDatePipe,
     DecimalPipe,
     BytesPipe,
     FileTreeComponent,
     ShipButton,
+    ShipChip,
+    ShipDialog,
     ShipFormField,
     ShipIcon,
     ShipSelect,
     ShipProgressBar,
+    ShipTooltip,
   ],
   templateUrl: './select-files.component.html',
   styleUrl: './select-files.component.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  providers: [DatePipe],
+  providers: [UiDatePipe],
 })
 export default class SelectFilesComponent {
   #dupServer = inject(DuplicatiServer);
@@ -67,8 +86,9 @@ export default class SelectFilesComponent {
   #sysinfo = inject(SysinfoState);
   #router = inject(Router);
   #route = inject(ActivatedRoute);
-  #datePipe = inject(DatePipe);
+  #datePipe = inject(UiDatePipe);
   #dialog = inject(ShipDialogService);
+  #destroyRef = inject(DestroyRef);
 
   // Prevent effects from hammering the API
   #requestedRootPathLoadId: string | null = null;
@@ -96,6 +116,7 @@ export default class SelectFilesComponent {
   );
   showFileTree = signal<boolean>(false);
   backupSettings = signal<BackupSettings | null>(null);
+  rootPages = new BackupRootPages();
   rootPaths = signal<string[]>([]);
   initialNodes = signal<TreeNodeDto[]>([]);
   rootMetadata = signal<{ [path: string]: { [key: string]: string | null } | null | undefined }>({});
@@ -105,10 +126,30 @@ export default class SelectFilesComponent {
   isRepairing = computed(() => this.#activeRepairIds().length > 0);
   loadedVersions = signal<{ [key: string]: boolean }>({});
 
+  // Either endpoint can list the versions: the v2 one is preferred, and the v1 one is the fallback
+  canShowFileVersions = computed(
+    () => !this.isSync() && (this.#sysinfo.hasV2ListVersions() || this.#sysinfo.hasFileVersions())
+  );
   fileVersionsPath = signal<string | null>(null);
   fileVersions = signal<FileVersion[]>([]);
   fileVersionsLoading = signal(false);
   fileVersionsError = signal(false);
+  fileVersionsDialogOpen = computed(() => this.fileVersionsPath() !== null);
+  fileVersionsDialogOptions = { maxWidth: '900px', width: '100%' };
+  fileVersionsChangedOnly = signal(false);
+  fileVersionsModifiedCount = computed(() => this.fileVersions().filter((x) => x.Change === 'modified').length);
+  // Without hashes from the server, a change is only detected from the file size
+  fileVersionsBySize = computed(() => !fileVersionsHaveHashes(this.fileVersions()));
+  fileVersionsHaveLastModified = computed(() => this.fileVersions().some((x) => !!x.LastModified));
+  visibleFileVersions = computed(() =>
+    this.fileVersionsChangedOnly()
+      ? this.fileVersions().filter((x) => x.Change !== 'unchanged' || this.isCurrentFileVersion(x))
+      : this.fileVersions()
+  );
+  fileVersionsName = computed(() => {
+    const path = this.fileVersionsPath() ?? '';
+    return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+  });
   #fileVersionsRequest?: Subscription;
   #destroyFileVersions = inject(DestroyRef).onDestroy(() => this.#fileVersionsRequest?.unsubscribe());
 
@@ -208,6 +249,7 @@ export default class SelectFilesComponent {
     this.selectOption();
     this.showFileTree();
     this.isSearchMode();
+    this.canShowFileVersions();
     untracked(() => this.closeFileVersions());
   });
 
@@ -339,28 +381,21 @@ export default class SelectFilesComponent {
       },
     };
 
-    const requestId = backupSettings.id + '';
+    const requestId = JSON.stringify([backupSettings.id, backupSettings.time]);
     if (this.isRepairing() || this.#requestedRootPathLoadId === requestId) return;
 
+    this.#rootLoadAbort.next();
     this.#requestedRootPathLoadId = requestId;
     this.loadingRootPath.set(true);
     this.showFileTree.set(false);
 
     if (this.#sysinfo.hasV2ListOperations()) {
-      defer(() =>
-        this.#dupServer.postApiV2BackupListFolder({
-          body: {
-            BackupId: backupSettings.id,
-            Time: backupSettings.time,
-            Paths: null,
-            PageSize: 0, // TODO: Add pagination support
-            Page: 0,
-            ReturnExtended: true,
-          },
-        })
-      )
+      this.rootPages
+        .first(backupSettings, !this.isSync() && this.#sysinfo.hasV2ListFolderRootPaging())
         .pipe(
           takeUntil(this.abortLoading$),
+          takeUntil(this.#rootLoadAbort),
+          takeUntilDestroyed(this.#destroyRef),
           finalize(() => {
             this.showFileTree.set(true);
             this.loadingRootPath.set(false);
@@ -368,34 +403,19 @@ export default class SelectFilesComponent {
           })
         )
         .subscribe({
-          next: (res) => {
-            const extType = (res.Data ?? []).find(
-              (x) => x.Metadata && x.Metadata['ExtType'] && x.Metadata['ExtType'].length > 0
-            );
-            if (extType) this.extendedDataType.set(extType.Metadata!['ExtType']);
-
-            this.rootMetadata.set(Object.fromEntries((res.Data ?? []).map((x) => [x.Path ?? '', x.Metadata])));
-            this.hasVirtualSources.set(
-              (res.Data ?? []).some((x) => x.Metadata && (x.Metadata['hyperv:v'] || x.Metadata['mssql:v']))
-            );
-
-            const paths = (res.Data ?? []).map((x) => x.Path ?? '');
-            if (paths.length > 0) {
-              this.initialNodes.set([]);
-              this.rootPaths.set(paths);
-            } else {
-              this.initialNodes.set([]);
-              this.rootPaths.set(['/']);
-            }
-          },
+          next: (res) => this.#applyRootPage(res.Data ?? [], false),
         });
     } else {
+      this.rootPages.reset();
       defer(() => this.#dupServer.getApiV1BackupByIdFiles(params))
         .pipe(
           takeUntil(this.abortLoading$),
+          takeUntil(this.#rootLoadAbort),
+          takeUntilDestroyed(this.#destroyRef),
           finalize(() => {
             this.showFileTree.set(true);
             this.loadingRootPath.set(false);
+            this.#requestedRootPathLoadId = null;
           })
         )
         .subscribe({
@@ -414,8 +434,33 @@ export default class SelectFilesComponent {
     }
   }
 
+  #rootLoadAbort = new Subject<void>();
+
+  loadMoreRoots() {
+    this.rootPages.loadMore((items) => this.#applyRootPage(items, true));
+  }
+
+  #applyRootPage(items: ListFolderContentItemDto[], append: boolean) {
+    const extType = items.find((item) => item.Metadata?.['ExtType'])?.Metadata?.['ExtType'];
+    if (extType) this.extendedDataType.set(extType);
+
+    const metadata = Object.fromEntries(items.map((item) => [item.Path ?? '', item.Metadata]));
+    this.rootMetadata.update((current) => (append ? { ...current, ...metadata } : metadata));
+    const hasVirtualSources = items.some((item) => item.Metadata?.['hyperv:v'] || item.Metadata?.['mssql:v']);
+    this.hasVirtualSources.update((current) => hasVirtualSources || (append && current));
+
+    const paths = items.map((item) => item.Path ?? '');
+    if (append) {
+      this.rootPaths.update((current) => [...current, ...paths]);
+    } else {
+      this.initialNodes.set([]);
+      this.rootPaths.set(paths.length > 0 ? paths : ['/']);
+    }
+  }
+
   abortLoading$ = new Subject();
   abortLoading() {
+    this.rootPages.reset();
     this.showFileTree.set(false);
     this.loadingRootPath.set(false);
     this.abortLoading$.next(true);
@@ -455,7 +500,11 @@ export default class SelectFilesComponent {
   performSearch(page = 0) {
     const query = this.searchQuery().trim();
     const backupSettings = this.backupSettings();
-    const needsMetadata = (this.#restoreFlowState.extendedDataType() ?? '').length > 0 || this.hasVirtualSources();
+    // Unloaded roots can still contain virtual sources with searchable names.
+    const needsMetadata =
+      this.rootPages.nextPage() !== null ||
+      (this.#restoreFlowState.extendedDataType() ?? '').length > 0 ||
+      this.hasVirtualSources();
 
     if (!query || !backupSettings) return;
 
@@ -515,38 +564,71 @@ export default class SelectFilesComponent {
       });
   }
 
+  fileVersionsTooltip = $localize`Show versions`;
+  fileVersionsMetadataTooltip = $localize`The contents are the same, but details such as the timestamps or permissions changed`;
+
   fileVersionsLabel(path: string) {
     return $localize`Versions for ${path}:filePath:`;
   }
 
-  toggleFileVersions(path: string) {
+  fileVersionSelectLabel(version: FileVersion) {
+    return `${version.Version}: ${this.#datePipe.transform(version.Time, 'medium')}`;
+  }
+
+  openFileVersions(path: string) {
     const id = this.backupId();
-    if (!id || this.isSync()) return;
-    const alreadyOpen = this.fileVersionsPath() === path;
+    if (!id || !this.canShowFileVersions()) return;
     this.closeFileVersions();
-    if (alreadyOpen) return;
 
     this.fileVersionsPath.set(path);
     this.fileVersionsLoading.set(true);
-    this.#fileVersionsRequest = defer(() =>
-      this.#dupServer.getApiV1BackupByIdFiles({
-        path: { id: String(id) },
-        query: {
-          'all-versions': true,
-          'prefix-only': false,
-          'folder-contents': false,
-          filter: '@' + path,
-        },
-      })
-    )
-      .pipe(
+    const caseSensitive = this.#caseSensitivePaths();
+    const versions$ = this.#sysinfo.hasV2ListVersions()
+      ? this.#listFileVersions(String(id), path).pipe(map((items) => fileVersionsFromList(items, path, caseSensitive)))
+      : defer(() =>
+          this.#dupServer.getApiV1BackupByIdFiles({
+            path: { id: String(id) },
+            query: {
+              'all-versions': true,
+              'prefix-only': false,
+              'folder-contents': false,
+              filter: '@' + path,
+            },
+          })
+        ).pipe(
+          take(1),
+          map((response) => fileVersionsFromResponse(response, path, caseSensitive))
+        );
+
+    this.#fileVersionsRequest = versions$.pipe(finalize(() => this.fileVersionsLoading.set(false))).subscribe({
+      next: (versions) => this.fileVersions.set(versions),
+      error: () => this.fileVersionsError.set(true),
+    });
+  }
+
+  // Reports the content hashes on a server that has them, and the last modified time of each version
+  #listFileVersions(backupId: string, path: string): Observable<ListFileVersionsItemDto[]> {
+    const pageSize = 1000;
+    const fetchPage = (page: number) =>
+      defer(() =>
+        this.#dupServer.postApiV2BackupListVersions({
+          body: { BackupId: backupId, Paths: [path], PageSize: pageSize, Page: page },
+        })
+      ).pipe(
         take(1),
-        finalize(() => this.fileVersionsLoading.set(false))
-      )
-      .subscribe({
-        next: (response) => this.fileVersions.set(fileVersionsFromResponse(response, path, this.#caseSensitivePaths())),
-        error: () => this.fileVersionsError.set(true),
-      });
+        map((response) => {
+          if (!response.Success) throw new Error(response.Error ?? 'Failed to list the file versions');
+          return { page, items: response.Data ?? [] };
+        })
+      );
+
+    return fetchPage(0).pipe(
+      // A full page may have more versions after it
+      expand(({ page, items }) => (items.length < pageSize ? EMPTY : fetchPage(page + 1))),
+      map(({ items }) => items),
+      toArray(),
+      map((pages) => pages.flat())
+    );
   }
 
   closeFileVersions() {
@@ -554,6 +636,7 @@ export default class SelectFilesComponent {
     this.fileVersionsPath.set(null);
     this.fileVersions.set([]);
     this.fileVersionsError.set(false);
+    this.fileVersionsChangedOnly.set(false);
   }
 
   #caseSensitivePaths() {

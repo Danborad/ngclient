@@ -14,6 +14,7 @@ import {
   of,
   switchMap,
   takeWhile,
+  tap,
   throwError,
 } from 'rxjs';
 import { ConfirmDialogComponent } from '../core/components/confirm-dialog/confirm-dialog.component';
@@ -21,6 +22,7 @@ import { randomUUID } from '../core/functions/crypto';
 import {
   ArgumentType,
   BackupDto,
+  CreateConnectionStringDto,
   DuplicatiServer,
   ICommandLineArgument,
   OperationType,
@@ -32,9 +34,11 @@ import {
 import { TimespanLiteralsService } from '../core/services/timespan-literals.service';
 import { AsyncOperation } from '../core/signals/async-operation';
 import { ConnectionStringsState } from '../core/states/connection-strings.state';
+import { findOutOfRangeOption } from './options/options-list/option-value-range';
 import { SysinfoState } from '../core/states/sysinfo.state';
 import { ServerSettingsService } from '../settings/server-settings.service';
 import { FormView, getConfigurationByUrl } from './destination/destination.config-utilities';
+import { removeLegacyS3Client } from './destination/legacy-s3-client';
 import {
   BackupTargetUrl,
   mapBackupFormToDto,
@@ -42,6 +46,7 @@ import {
   mapBackupToGeneralForm,
   mapBackupToOptionsForm,
   mapBackupToSourceDataForm,
+  secondaryDestinationCount,
   secondaryDestinationError,
 } from './models/backup-form-mappers';
 import { BackupOptionsFormValue } from './models/backup-options';
@@ -214,6 +219,7 @@ export class BackupState {
       shortDescription: x.ShortDescription ?? undefined,
       longDescription: x.LongDescription ?? undefined,
       options: x.ValidValues,
+      valueRange: x.ValueRange,
     } as FormView;
   }
   encryptionOptions = computed(() => {
@@ -258,6 +264,7 @@ export class BackupState {
 
   submit(withoutExit = false) {
     if (this.isSubmitting() || this.#encryptionConfirmation) return;
+    if (this.#validateOptionRanges()) return;
     if (this.#needsEncryptionConfirmation()) {
       const context = { id: this.backupId(), url: this.targetUrls()[0]?.url ?? '' };
       this.#encryptionConfirmation = context;
@@ -313,23 +320,27 @@ export class BackupState {
           isDraft: this.isDraft(),
           targets: this.targetUrls().map((target) => ({ ...target })),
         };
+        const { backupId, isDraft } = context;
+        const createsBackup = backupId === 'new' || !backupId || isDraft;
         this.#saveContext = context;
-        if (context.isDraft) backup.Backup.Metadata = this.backupMetadata() ? { ...this.backupMetadata() } : null;
+        if (isDraft) backup.Backup.Metadata = this.backupMetadata() ? { ...this.backupMetadata() } : null;
 
-        return this.#saveConnectionStringIfNeeded(context.targets).pipe(
+        return this.#saveConnectionStringIfNeeded(context.targets, createsBackup ? null : backupId).pipe(
           switchMap((csIds) => {
             if (!this.#isCurrentSave(context)) return EMPTY;
             const targets = context.targets;
+            if (backup.Backup.TargetURL) backup.Backup.TargetURL = removeLegacyS3Client(backup.Backup.TargetURL);
             if (csIds.length) backup.Backup.ConnectionStringID = csIds[0] ?? undefined;
             const additional = targets.slice(1).map((target, index) => ({
-              TargetUrl: target.url,
+              TargetUrl: removeLegacyS3Client(target.url),
               ConnectionStringID: csIds[index + 1] ?? undefined,
               UrlKey: target.urlKey,
               ...(target.mode !== undefined ? { Mode: target.mode } : {}),
               ...(target.interval !== undefined ? { Interval: target.interval } : {}),
               ...(target.options !== undefined ? { Options: target.options } : {}),
             }));
-            if (additional.length) backup.Backup.AdditionalTargetURLs = additional;
+            // An omitted list preserves existing secondary destinations on the server.
+            if (additional.length || !createsBackup) backup.Backup.AdditionalTargetURLs = additional;
 
             // Retain IDs for retry if saving the backup fails, without applying an old
             // destination's result to a replacement or a different editor.
@@ -345,12 +356,12 @@ export class BackupState {
             }
 
             return defer(() =>
-              context.backupId === 'new' || !context.backupId || context.isDraft
+              createsBackup
                 ? this.#dupServer.postApiV1Backups({
                     body: backup,
                     ...(backup.Backup.DBPath ? { query: { existingdb: true } } : {}),
                   })
-                : this.#dupServer.putApiV1BackupById({ path: { id: context.backupId }, body: backup })
+                : this.#dupServer.putApiV1BackupById({ path: { id: backupId }, body: backup })
             );
           }),
           catchError((error) => (this.#isCurrentSave(context) ? throwError(() => error) : EMPTY)),
@@ -366,7 +377,33 @@ export class BackupState {
     );
   }
 
+  #validateOptionRanges() {
+    const info = this.#sysinfo.systemInfo();
+    const modules = [
+      ...(info?.GenericModules ?? []),
+      ...(info?.CompressionModules ?? []),
+      ...(info?.EncryptionModules ?? []),
+    ];
+    const definitions = [
+      ...this.advancedOptions(),
+      ...(info?.ServerOnlyOptions ?? []).map(this.#mapCommandLineArgumentsToFormViews),
+      ...modules.flatMap((module) => module.Options?.map(this.#mapCommandLineArgumentsToFormViews) ?? []),
+    ];
+    const option = findOutOfRangeOption(this.settings(), definitions);
+    if (!option) return false;
+
+    this.#dialog.open(ConfirmDialogComponent, {
+      data: {
+        title: $localize`Validation Error`,
+        message: $localize`Value is out of range for ${option}.`,
+        confirmText: $localize`OK`,
+      },
+    });
+    return true;
+  }
+
   validateBeforeSubmit() {
+    if (this.#validateOptionRanges()) return 'options';
     this.generalForm.markAllAsTouched();
     this.sourceDataForm.markAllAsTouched();
     this.descriptionField().markAsTouched();
@@ -601,7 +638,7 @@ export class BackupState {
     );
   }
 
-  #saveConnectionStringIfNeeded(targetUrls: BackupTargetUrl[]): Observable<(number | null)[]> {
+  #saveConnectionStringIfNeeded(targetUrls: BackupTargetUrl[], backupId: string | null): Observable<(number | null)[]> {
     if (targetUrls.length === 0) return of([]);
 
     const obs = targetUrls.map((t) => {
@@ -614,25 +651,14 @@ export class BackupState {
       const config = getConfigurationByUrl(targetUrl);
       const typeName = config?.displayName ?? 'Destination';
 
-      // We can't easily know "existing count" for naming without reloading or checking state repeatedly.
-      // A simple approach is unique name or timestamp, or just let DB handle it?
-      // For now, using a generic name approach similar to before but maybe improved.
-      // Actually, relying on state might be racy if we do parallel.
-      // Let's do them sequentially or just accept potential naming collisions (Backend likely handles unique names or we append random?)
-      // Let's stick to the existing logic but knowing it might be "Destination #N".
+      const name = `${typeName} ${randomUUID()}`;
 
-      const existingDestinations = this.#connectionStringsState.destinations();
-      const existingCount = existingDestinations.filter((d) => d.Name?.startsWith(typeName)).length;
-      // Note: this count won't increment effectively for parallel requests unless we predict it.
-      // For now, let's assume sequential or just one new one usually.
-      // If multiple new, they might get same name.
-      // A better way: UUID or timestamp.
-      const name = `${typeName} ${new Date().toISOString()}`; // Temporary uniqueness
-
-      const requestBody = {
+      const requestBody: CreateConnectionStringDto = {
         Name: name,
         Description: null,
         BaseUrl: targetUrl,
+        // The server uses the saved destination to resolve masked credentials.
+        ...(backupId ? { BackupId: backupId } : {}),
       };
 
       return defer(() => this.#connectionStringsState.save('new', requestBody)).pipe(
@@ -719,6 +745,64 @@ export class BackupState {
   updateTargetSynchronization(index: number, changes: Pick<BackupTargetUrl, 'mode' | 'interval' | 'options'>) {
     if (index < 1 || index >= this.targetUrls().length) return;
     this.targetUrls.update((targets) => targets.map((target, i) => (i === index ? { ...target, ...changes } : target)));
+  }
+
+  /**
+   * Whether the secondary destination at the index can be made the primary one. A new backup is swapped in
+   * the form. A saved backup is swapped by the server, which holds the credentials of both destinations, so
+   * the destination must be saved and the server must offer the swap.
+   */
+  canMakePrimary(index: number) {
+    const target = this.targetUrls()[index];
+    if (index < 1 || !target) return false;
+    return this.isNew() || (!this.isDraft() && !!target.urlKey && this.#sysinfo.hasMakePrimaryDestination());
+  }
+
+  /**
+   * Makes a secondary destination of a saved backup the primary one on the server, which takes effect at
+   * once, and then makes the same swap in the form so the changes that are not saved yet are kept.
+   */
+  makePrimaryOnServer(index: number): Observable<unknown> {
+    const target = this.targetUrls()[index];
+    const id = this.backupId();
+    if (!this.canMakePrimary(index) || this.isNew() || !id || !target?.urlKey) return EMPTY;
+
+    return defer(() =>
+      this.#dupServer.postApiV1BackupByIdMakePrimary({ path: { id }, query: { destination: target.urlKey! } })
+    ).pipe(
+      tap(() => {
+        if (this.backupId() === id) this.makePrimary(this.targetUrls().findIndex((x) => x.uiKey === target.uiKey));
+      })
+    );
+  }
+
+  /**
+   * Makes a secondary destination the primary one in the form. The old primary takes its place in the list,
+   * with its key and its synchronization trigger; the other options of the secondary describe how to reach
+   * it and are not moved. The server makes the same swap for a saved backup, see makePrimaryOnServer.
+   */
+  makePrimary(index: number) {
+    this.targetUrls.update((targets) => {
+      if (index < 1 || index >= targets.length) return targets;
+      const promoted = targets[index];
+      const count = secondaryDestinationCount(promoted);
+      const result = [...targets];
+      result[0] = {
+        uiKey: promoted.uiKey,
+        url: promoted.url,
+        connectionStringId: promoted.connectionStringId,
+        urlKey: null,
+        save: promoted.save,
+      };
+      result[index] = {
+        ...targets[0],
+        urlKey: promoted.urlKey,
+        mode: promoted.mode,
+        interval: promoted.interval,
+        options: count === undefined ? undefined : { count },
+      };
+      return result;
+    });
   }
 
   removeTargetUrl(index: number) {

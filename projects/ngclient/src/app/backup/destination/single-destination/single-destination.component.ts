@@ -1,10 +1,9 @@
-import { disabled } from '@angular/forms/signals';
-import { KeyboardActionDirective } from '../../../core/directives/keyboard-action.directive';
 import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  DestroyRef,
   Directive,
   effect,
   ElementRef,
@@ -19,12 +18,11 @@ import {
 } from '@angular/core';
 import { toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
-import { form, FormField } from '@angular/forms/signals';
-import { RouterLink } from '@angular/router';
 import type { FormValueControl } from '@angular/forms/signals';
+import { debounce, disabled, form, FormField } from '@angular/forms/signals';
+import { RouterLink } from '@angular/router';
 import { ShipAlert } from '@ship-ui/core/ship-alert';
 import { ShipButton } from '@ship-ui/core/ship-button';
-import { debounce } from '@angular/forms/signals';
 import { ShipDialogService } from '@ship-ui/core/ship-dialog';
 import { ShipFormField } from '@ship-ui/core/ship-form-field';
 import { ShipIcon } from '@ship-ui/core/ship-icon';
@@ -40,6 +38,8 @@ import { FileDropTextareaComponent } from '../../../core/components/file-drop-te
 import FileTreeComponent from '../../../core/components/file-tree/file-tree.component';
 import { SizeComponent } from '../../../core/components/size/size.component';
 import { TimespanComponent } from '../../../core/components/timespan/timespan.component';
+import { KeyboardActionDirective } from '../../../core/directives/keyboard-action.directive';
+import { isAllowedServer, parseHttpUrl } from '../../../core/functions/safe-url';
 import { ArgumentType, ICommandLineArgument, RemoteDestinationType } from '../../../core/openapi';
 import { TestDestinationService } from '../../../core/services/test-destination.service';
 import { WebModulesService } from '../../../core/services/webmodules.service';
@@ -48,20 +48,20 @@ import { SysinfoState } from '../../../core/states/sysinfo.state';
 import { RemoteControlState } from '../../../settings/remote-control/remote-control.state';
 import { ServerSettingsService } from '../../../settings/server-settings.service';
 import { BackupState } from '../../backup.state';
+import { NullableTextControl } from '../../general/nullable-text-control';
+import { copyDestinationForm, DestinationEditSession } from '../destination-edit-session';
 import {
   combineDestinationPath,
   concatPaths,
   CustomFormView,
-  FormView,
   DestinationFormValues,
+  FormView,
   getConfigurationByUrl,
   isValidBucketname,
   isValidHostname,
   parseKeyValueTextToObject,
 } from '../destination.config-utilities';
-import { copyDestinationForm, DestinationEditSession } from '../destination-edit-session';
 import { BrowsePathDialog } from './browse-path-dialog/browse-path-dialog';
-import { NullableTextControl } from '../../general/nullable-text-control';
 
 /** ShipSelect serializes multiple choices into a comma-separated input value. */
 @Directive({
@@ -697,10 +697,6 @@ export class SingleDestinationComponent {
     return this.#choiceForm[group][name];
   }
 
-  hasChoice(options: { value?: string | null }[], value: string | null | undefined) {
-    return options.some((option) => (option.value ?? '') === (value ?? ''));
-  }
-
   mapOptions(item: FormView): { key: string; value: string | null | undefined }[] | null | undefined {
     const loadOptions = item.loadOptions;
     if (loadOptions) return loadOptions(this.injector)();
@@ -762,7 +758,13 @@ export class SingleDestinationComponent {
     return this.#flagsForm[group][name];
   }
 
-  #oauthInProgress = signal(false);
+  readonly oauthInProgress = signal(false);
+  readonly oauthError = signal<string | null>(null);
+  #oauthCleanup: (() => void) | null = null;
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => this.cancelOAuth());
+  }
 
   #pathValues = linkedSignal(() => {
     const values = this.destinationForm();
@@ -859,6 +861,10 @@ export class SingleDestinationComponent {
   }
 
   #openBrowseDialog(fieldGroup: 'custom' | 'dynamic' | 'advanced', fieldName: string) {
+    // The tree lists folders relative to the current target URL, so the picked
+    // path must be appended to the path that was already configured.
+    const basePath = (this.destinationForm()[fieldGroup][fieldName] ?? '') as string;
+
     const dialogRef = this.#dialogService.open(BrowsePathDialog, {
       maxWidth: '700px',
       maxHeight: '80vh',
@@ -870,12 +876,9 @@ export class SingleDestinationComponent {
         connectionStringId: this.#resolveConnectionStringId(),
         sourcePrefix: this.sourcePrefix(),
         destinationType: this.remoteType(),
+        basePath,
       },
     });
-
-    // The tree lists folders relative to the current target URL, so the picked
-    // path must be combined with the path that was already configured, preserving any interface prefix.
-    const basePath = (this.destinationForm()[fieldGroup][fieldName] ?? '') as string;
 
     dialogRef.closed.subscribe((destination) => {
       if (!destination) return;
@@ -911,7 +914,8 @@ export class SingleDestinationComponent {
     fieldName: string,
     usev2?: number | null
   ) {
-    this.#oauthInProgress.set(true);
+    if (this.oauthInProgress()) return false;
+    this.oauthError.set(null);
 
     let oauthUrl = (usev2 ?? 1) == 2 ? this.#sysinfo.defaultOAuthUrlV2() : this.#sysinfo.defaultOAuthUrl();
 
@@ -926,35 +930,74 @@ export class SingleDestinationComponent {
     const formOverride = this.destinationForm().advanced['oauth-url'];
     if (formOverride && formOverride.length > 0) oauthUrl = formOverride;
 
-    const startlink = `${oauthUrl}?type=${backendKey}`;
+    // The URL can come from stored or imported settings, so only allow http(s)
+    const startUrl = parseHttpUrl(oauthUrl, window.location.href);
+    if (!startUrl) {
+      this.oauthError.set($localize`The authorization URL is invalid.`);
+      return false;
+    }
+    // The server refuses to send an AuthID to an OAuth server it was not started with,
+    // so a login on such a server is not started either
+    if (!isAllowedServer(startUrl, this.#sysinfo.allowedOAuthServers())) {
+      this.oauthError.set(
+        $localize`The OAuth server ${startUrl.origin} is not allowed. Only the built-in OAuth servers are used, unless the server is started with --oauth-allowed-servers listing the additional server.`
+      );
+      return false;
+    }
+    // The option holds the token refresh endpoint, the login page is its parent
+    startUrl.pathname = startUrl.pathname.replace(/\/refresh\/?$/, '/');
+    startUrl.searchParams.set('type', backendKey);
+    // The login page sends the AuthID back to this origin, which is not always in the Referer header
+    startUrl.searchParams.set('origin', window.location.origin);
 
     const w = 450;
     const h = 600;
     const left = screen.width / 2 - w / 2;
     const top = screen.height / 2 - h / 2;
     const wnd = window.open(
-      startlink,
+      startUrl.href,
       '_blank',
       'height=' + h + ',width=' + w + ',menubar=0,status=0,titlebar=0,toolbar=0,left=' + left + ',top=' + top
     );
 
-    window.addEventListener('message', (event) => {
-      const hasAuthId = event.data.startsWith('authid:');
-      const authId = hasAuthId ? event.data.replace('authid:', '') : null;
+    if (!wnd) {
+      this.oauthError.set($localize`The authorization window was blocked. Allow pop-ups and try again.`);
+      return false;
+    }
 
-      if (hasAuthId) {
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== wnd || event.origin !== startUrl.origin || typeof event.data !== 'string') return;
+      const authId = event.data.startsWith('authid:') ? event.data.slice('authid:'.length) : '';
+      if (authId.trim()) {
         this.#updateDestinationForm((form) => {
           form[fieldGroup][fieldName] = authId;
         });
-
-        this.#oauthInProgress.set(false);
-        wnd?.close();
       } else {
-        // TODO some error handling
+        this.oauthError.set($localize`Authorization failed. Try again.`);
       }
-    });
+      this.cancelOAuth();
+    };
 
+    const closeCheck = window.setInterval(() => {
+      if (!wnd.closed) return;
+      this.oauthError.set($localize`The authorization window was closed before it finished. Try again.`);
+      this.cancelOAuth();
+    }, 500);
+
+    this.#oauthCleanup = () => {
+      window.clearInterval(closeCheck);
+      window.removeEventListener('message', onMessage);
+      if (!wnd.closed) wnd.close();
+    };
+    window.addEventListener('message', onMessage);
+    this.oauthInProgress.set(true);
     return false;
+  }
+
+  cancelOAuth() {
+    this.#oauthCleanup?.();
+    this.#oauthCleanup = null;
+    this.oauthInProgress.set(false);
   }
 
   settingsAsText = computed(() => {

@@ -1,6 +1,6 @@
 import { ShipButton } from '@ship-ui/core/ship-button';
 import { ShipIcon } from '@ship-ui/core/ship-icon';
-import { ChangeDetectionStrategy, Component, effect, inject, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { ShipAlert } from '@ship-ui/core/ship-alert';
@@ -10,6 +10,8 @@ import StatusBarComponent from '../core/components/status-bar/status-bar.compone
 import { DuplicatiServer, GetBackupResultDto, SettingDto } from '../core/openapi';
 import { BackupsState } from '../core/states/backups.state';
 import { BackupState } from './backup.state';
+import { findImportedConfigNotices } from './import/imported-config-notices';
+import { ImportedConfigNoticesComponent } from './import/imported-config-notices.component';
 
 @Component({
   selector: 'app-backup',
@@ -22,6 +24,7 @@ import { BackupState } from './backup.state';
     RouterLinkActive,
     StatusBarComponent,
     ShipProgressBar,
+    ImportedConfigNoticesComponent,
   ],
   templateUrl: './backup.component.html',
   styleUrl: './backup.component.scss',
@@ -42,6 +45,13 @@ export default class BackupComponent {
   saveState = this.#backupState.saveState;
   isSubmitting = this.#backupState.isSubmitting;
   finishedLoading = this.#backupState.finishedLoading;
+  readonly draftMissing = signal(false);
+  // A draft is an imported configuration that has not been saved yet
+  readonly importNotices = computed(() => {
+    if (!this.isDraft()) return [];
+    const draft = this.#backupsState.draftBackups().find((x) => x.id === this.backupId());
+    return findImportedConfigNotices((draft?.data as GetBackupResultDto | undefined)?.Backup);
+  });
 
   readonly routeId = input.required<string>({ alias: 'id' });
   #routeUrlSignal = toSignal(this.#route.url);
@@ -52,6 +62,7 @@ export default class BackupComponent {
 
     if (backupId == this.#backupState.backupId()) return;
     this.#backupState.backupId.set(backupId);
+    this.draftMissing.set(false);
 
     if (backupId !== 'new') {
       this.getBackup(backupId, isDraft);
@@ -112,9 +123,7 @@ export default class BackupComponent {
       const backup = this.#backupsState.draftBackups().find((x) => x.id === id);
 
       if (!backup) {
-        // TODO alert the user
-
-        alert('Backup not found');
+        this.draftMissing.set(true);
         return;
       }
 

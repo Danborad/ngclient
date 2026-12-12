@@ -4,7 +4,7 @@ import { Router } from '@angular/router';
 import { ShipDialogService } from '@ship-ui/core/ship-dialog';
 import { EMPTY, of, Subject } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BackupDto, DuplicatiServer } from '../core/openapi';
+import { BackupDto, DuplicatiServer, SystemInfoDto } from '../core/openapi';
 import { TimespanLiteralsService } from '../core/services/timespan-literals.service';
 import { ConnectionStringsState } from '../core/states/connection-strings.state';
 import { SysinfoState } from '../core/states/sysinfo.state';
@@ -13,6 +13,7 @@ import { BackupState } from './backup.state';
 
 describe('backup save lifecycle', () => {
   let state: BackupState;
+  const systemInfo = signal<SystemInfoDto | null>(null);
   let response: Subject<any>;
   let connection: Subject<any>;
   const open = vi.fn((_component: unknown, _options: { closed: (confirmed: boolean) => void }) => {});
@@ -26,6 +27,7 @@ describe('backup save lifecycle', () => {
   }
   beforeEach(() => {
     vi.clearAllMocks();
+    systemInfo.set(null);
     response = new Subject();
     connection = new Subject();
     create.mockReturnValue(response);
@@ -36,7 +38,7 @@ describe('backup save lifecycle', () => {
       providers: [
         BackupState,
         { provide: Router, useValue: { navigate } },
-        { provide: SysinfoState, useValue: { systemInfo: signal(null), hasBackupRunAfter: signal(false) } },
+        { provide: SysinfoState, useValue: { systemInfo, hasBackupRunAfter: signal(false) } },
         { provide: ShipDialogService, useValue: { open } },
         { provide: DuplicatiServer, useValue: { postApiV1Backups: create, putApiV1BackupById: update } },
         { provide: ServerSettingsService, useValue: {} },
@@ -56,6 +58,21 @@ describe('backup save lifecycle', () => {
     TestBed.resetTestingModule();
     response.complete();
     connection.complete();
+  });
+
+  it('blocks saving a value outside a server-advertised range and accepts the inclusive bound', () => {
+    systemInfo.set({
+      Options: [{ Name: 'new-decimal-option', Type: 'Decimal', ValueRange: { Minimum: '0', Maximum: '100' } }],
+    } as SystemInfoDto);
+    state.settings.set([{ Name: '--new-decimal-option', Value: '150' }]);
+
+    expect(state.validateBeforeSubmit()).toBe('options');
+    state.submit();
+    expect(create).not.toHaveBeenCalled();
+
+    state.settings.set([{ Name: '--new-decimal-option', Value: '100' }]);
+    state.submit();
+    expect(create).toHaveBeenCalledTimes(1);
   });
 
   it('sends a chosen existing database only for the matching new destination', () => {
@@ -127,6 +144,7 @@ describe('backup save lifecycle', () => {
   it('saves the input snapshot taken before waiting for a connection string', () => {
     state.toggleSaveConnectionString(0);
     state.submit(true);
+    expect(saveConnection.mock.calls[0][1]).not.toHaveProperty('BackupId');
     state.generalForm.controls.name.setValue('Edited while waiting');
     state.sourcePath.set('/later/');
     connection.next({ Data: { ID: 8 } });
@@ -140,6 +158,59 @@ describe('backup save lifecycle', () => {
     expect(state.generalForm.controls.name.value).toBe('Edited while waiting');
     expect(navigate).not.toHaveBeenCalled();
   });
+  it('assigns different connection-string names to destinations of the same type saved together', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      state.backupId.set('42');
+      state.addTargetUrl('file:///secondary', null, 'secondary');
+      state.toggleSaveConnectionString(0);
+      state.toggleSaveConnectionString(1);
+      saveConnection.mockReturnValueOnce(of({ Data: { ID: 8 } })).mockReturnValueOnce(of({ Data: { ID: 9 } }));
+
+      state.submit(true);
+
+      expect(saveConnection).toHaveBeenCalledTimes(2);
+      const [primary, secondary] = saveConnection.mock.calls.map(([, body]) => body);
+      expect(primary.BaseUrl).toBe('file:///backup');
+      expect(secondary.BaseUrl).toBe('file:///secondary');
+      expect(primary.Name).not.toBe(secondary.Name);
+      expect(update.mock.calls[0][0].body.Backup).toMatchObject({
+        ConnectionStringID: 8,
+        AdditionalTargetURLs: [expect.objectContaining({ ConnectionStringID: 9 })],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('identifies the existing backup when saving either masked destination as a connection string', () => {
+    state.backupId.set('42');
+    const primary = 'webdavs://primary.example.invalid/archive?auth-password=***';
+    const secondary = 'webdavs://secondary.example.invalid/archive?auth-password=***';
+    state.setTargetUrl(primary);
+    state.addTargetUrl(secondary, null, 'secondary');
+    state.toggleSaveConnectionString(0);
+    state.toggleSaveConnectionString(1);
+
+    state.submit(true);
+
+    expect(saveConnection.mock.calls).toEqual([
+      ['new', expect.objectContaining({ BackupId: '42', BaseUrl: primary })],
+      ['new', expect.objectContaining({ BackupId: '42', BaseUrl: secondary })],
+    ]);
+  });
+
+  it('omits the backup ID when saving a draft as a new backup', () => {
+    state.backupId.set('42');
+    state.isDraft.set(true);
+    state.toggleSaveConnectionString(0);
+
+    state.submit(true);
+
+    expect(saveConnection).toHaveBeenCalledOnce();
+    expect(saveConnection.mock.calls[0][1]).not.toHaveProperty('BackupId');
+  });
+
   it('keeps inputs on failure and allows an explicit retry', () => {
     state.submit();
     response.error(new Error('save failed'));
@@ -240,6 +311,47 @@ describe('backup save lifecycle', () => {
     expect(create.mock.calls[1][0].body.Backup.ConnectionStringID).toBe(8);
     expect(status()).toBe('success');
   });
+  it('migrates legacy client options in the primary and secondary S3 URLs on save', () => {
+    state.backupId.set('42');
+    state.setTargetUrl('s3://primary?s3-client=minio');
+    state.addTargetUrl('s3://secondary?s3-client=minio&list-api-version=v1', null, 'secondary');
+    update.mockReturnValue(of({}));
+
+    state.submit(true);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0][0].body.Backup).toMatchObject({
+      TargetURL: 's3://primary?s3-list-api-version=v2',
+      AdditionalTargetURLs: [{ TargetUrl: 's3://secondary?list-api-version=v1', UrlKey: 'secondary' }],
+    });
+  });
+
+  it('sends an empty additional destinations list after removing the last one from an existing backup', () => {
+    state.backupId.set('42');
+    state.addTargetUrl('file:///secondary', null, 'secondary');
+    update.mockReturnValue(of({}));
+
+    state.submit(true);
+    expect(update.mock.calls[0][0].body.Backup.AdditionalTargetURLs).toEqual([
+      { TargetUrl: 'file:///secondary', UrlKey: 'secondary' },
+    ]);
+
+    state.removeTargetUrl(1);
+    state.submit(true);
+    expect(update.mock.calls[1][0].body.Backup.AdditionalTargetURLs).toEqual([]);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('creates a backup without secondary destinations (draft: %s)', (draft) => {
+    if (draft) {
+      state.backupId.set('draft');
+      state.isDraft.set(true);
+    }
+    state.submit(true);
+    expect(create.mock.calls[0][0].body.Backup.TargetURL).toBe('file:///backup');
+    expect(create.mock.calls[0][0].body.Backup.AdditionalTargetURLs).toBeUndefined();
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('keeps draft metadata and additional destinations in the submitted snapshot', () => {
     state.backupId.set('draft' as 'string');
     state.isDraft.set(true);
