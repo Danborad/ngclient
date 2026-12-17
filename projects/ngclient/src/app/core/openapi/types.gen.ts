@@ -4,6 +4,33 @@ export type ClientOptions = {
     baseUrl: `${string}://${string}` | (string & {});
 };
 
+export type AnalyzeSizesExtensionItem = {
+    Extension?: string | null;
+    FileCount?: number;
+    FileSize?: number;
+};
+
+export type AnalyzeSizesRequestDto = {
+    Sources?: Array<string> | null;
+    Filters?: Array<string> | null;
+    Options?: {
+        [key: string]: string;
+    } | null;
+};
+
+export type AnalyzeSizesResponseDto = {
+    Success: boolean;
+    Error: string | null;
+    StatusCode: string | null;
+    Data?: AnalyzeSizesResponseItem;
+};
+
+export type AnalyzeSizesResponseItem = {
+    FileCount?: number;
+    FileSize?: number;
+    Extensions?: Array<AnalyzeSizesExtensionItem> | null;
+};
+
 export type AccessTokenOutputDto = {
     AccessToken?: string | null;
     RefreshNonce?: string | null;
@@ -2319,6 +2346,24 @@ export type PostApiV1TaskByTaskidAbortResponses = {
     200: unknown;
 };
 
+export type PostApiV1TaskByTaskidMoveData = {
+    body?: never;
+    path: {
+        taskid: number;
+    };
+    query: {
+        position: number;
+    };
+    url: '/api/v1/task/{taskid}/move';
+};
+
+export type PostApiV1TaskByTaskidMoveResponses = {
+    /**
+     * OK
+     */
+    200: unknown;
+};
+
 export type GetApiV1UisettingsData = {
     body?: never;
     path?: never;
@@ -3282,6 +3327,22 @@ export type PostApiV2ReportTestEmailResponses = {
 };
 
 export type PostApiV2ReportTestEmailResponse = PostApiV2ReportTestEmailResponses[keyof PostApiV2ReportTestEmailResponses];
+
+export type PostApiV2FilesystemAnalyzeSizesData = {
+    body: AnalyzeSizesRequestDto;
+    path?: never;
+    query?: never;
+    url: '/api/v2/filesystem/analyze-sizes';
+};
+
+export type PostApiV2FilesystemAnalyzeSizesResponses = {
+    /**
+     * OK
+     */
+    200: AnalyzeSizesResponseDto;
+};
+
+export type PostApiV2FilesystemAnalyzeSizesResponse = PostApiV2FilesystemAnalyzeSizesResponses[keyof PostApiV2FilesystemAnalyzeSizesResponses];
 
 export type PostApiV2FilesystemTestFilterData = {
     body: TestFilterRequestDto;
